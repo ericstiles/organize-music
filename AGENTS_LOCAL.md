@@ -2,7 +2,15 @@
 
 `AGENTS.md` holds the general workflow, which applies to any agent. This file
 holds the rules and facts that only apply to this repository. Read it before
-starting work. If the two conflict, this file wins for this repository.
+starting work. It overrides conventions and commands in `AGENTS.md`, never its
+Hard limits.
+
+## Layout and commit types
+
+- Code: `src/organize_music/` (subpackages `db/`, `fsops/`, `ops/`, `scan/`,
+  `web/`). Tests: `tests/`. Shipped scripts: `scripts/`. Docs: `docs/`.
+- Conventional commit types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`
+  (and `wip` when stopping with unfinished work).
 
 ## Environment
 
@@ -15,7 +23,8 @@ starting work. If the two conflict, this file wins for this repository.
 - Use the repo's virtualenv for everything: `.venv/bin/python`,
   `.venv/bin/pytest`, `.venv/bin/ruff`. The system `python3` does not have the
   project's dependencies.
-- Quality gate (must pass before every commit):
+- Quality gate (must pass before every commit, except a `wip` commit made when
+  stopping):
   `.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest -q`
 - Put probe and scratch scripts in `/tmp`, never in `scripts/`. `scripts/` holds
   shipped entry points, and a probe left there fails `ruff` and must be deleted
