@@ -1,8 +1,11 @@
 # Agents Workflow
 
-How a beads ticket moves from ready to closed. Hermes implements, Claude
-reviews and merges. The rules Hermes follows are in the "Autonomous Beads
-workflow" section of [AGENTS.md](../AGENTS.md).
+How a beads ticket moves from ready to closed. Hermes implements; the reviewer
+(`hermes-review`, or Claude when asked) reviews and merges. This page is for
+people. The rules Hermes follows are in the "Autonomous Beads workflow" section
+of [AGENTS.md](../AGENTS.md), with
+[AGENTS_REVIEW_FIX.md](AGENTS_REVIEW_FIX.md) for rejected PRs and
+[AGENTS_NEW_ISSUE.md](AGENTS_NEW_ISSUE.md) for new issues.
 
 ## Ticket lifecycle
 
@@ -26,7 +29,7 @@ workflow" section of [AGENTS.md](../AGENTS.md).
                 │ PR
                 ▼
  ┌──────────────────────────────┐
- │ CLAUDE (reviewer)            │
+ │ REVIEWER (hermes-review)     │
  │ review the PR                │──── bugs? ──► comment on PR /
  │                              │               file new tickets
  │ gh pr merge --rebase         │
@@ -43,14 +46,13 @@ workflow" section of [AGENTS.md](../AGENTS.md).
 The first item of:
 
 ```bash
-bd ready --json --exclude-type epic --exclude-label model:opus-5.5,model:fable-5.2 --sort priority
+bd ready --json --exclude-type epic --exclude-label owner-present --sort priority
 ```
 
 Dependencies decide what is eligible; priority decides the order. Issues labelled
-`model:opus-5.5` or `model:fable-5.2` (platform-specific work and the paired `-R` reviews) are
-for Claude sessions, so Hermes never sees them; unlabelled issues (review-fix, tech-debt) and
-`model:qwen3.8-27` issues stay eligible. A new model label must be added to this list. To change
-what runs next, change priority (`bd update <id> -p 0`) or dependencies
+`owner-present` are for a person to run, so unattended runs skip them. Set
+`HERMES_EXCLUDE_LABELS` to change which labels are skipped. To change what runs
+next, change priority (`bd update <id> -p 0`) or dependencies
 (`bd dep add` / `bd dep remove`).
 
 ## Why the ticket stays open until merge
