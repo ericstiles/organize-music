@@ -118,9 +118,38 @@ def test_ci_has_audit_job_running_pip_audit_strict() -> None:
     assert setups, "audit job has no actions/setup-python step"
     assert all(step.get("with", {}).get("python-version") == "3.12" for step in setups)
     runs = _audit_runs(workflow)
-    assert any("pip-audit --strict" in run and "--skip-editable" in run for run in runs), (
-        "audit job must run 'pip-audit --strict --skip-editable'"
+    assert any("pip-audit --strict" in run for run in runs), (
+        "audit job must run 'pip-audit --strict'"
     )
+
+
+def test_audit_job_excludes_local_project_from_audit() -> None:
+    workflow = _load()
+    runs = _audit_runs(workflow)
+    freeze_runs = [run for run in runs if "pip freeze --exclude-editable" in run]
+    assert freeze_runs, (
+        "audit job must freeze the installed environment, excluding editable installs"
+    )
+    audit_runs = [run for run in runs if "pip-audit --strict" in run]
+    assert audit_runs, "audit job does not run pip-audit"
+    freeze_idx = next(i for i, run in enumerate(runs) if "pip freeze --exclude-editable" in run)
+    audit_idx = next(i for i, run in enumerate(runs) if "pip-audit --strict" in run)
+    assert audit_idx >= freeze_idx, (
+        "the pip-audit run must come after the pip freeze that excludes editable installs"
+    )
+    for run in audit_runs:
+        assert "-r" in run and "audit-reqs.txt" in run, (
+            "pip-audit must audit the frozen file, not the editable project"
+        )
+
+
+def test_audit_job_does_not_combine_strict_with_skip_editable() -> None:
+    workflow = _load()
+    for run in _audit_runs(workflow):
+        assert not ("--strict" in run and "--skip-editable" in run), (
+            "'pip-audit --strict --skip-editable' can never pass: --strict turns any "
+            "skipped distribution into a failure"
+        )
 
 
 def test_audit_job_installs_project_before_auditing() -> None:
