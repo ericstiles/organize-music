@@ -326,7 +326,7 @@ created, parent first. `dst_root` is `library` or `quarantine`.
 
 | From | Step | To |
 |------|------|----|
-| planned | precondition check; validate `dst` (§9.4); dst free (DB `path_key` and `entry_exists`); same device; record folders to create | intent |
+| planned | precondition check; validate `dst` (§9.4); dst free (DB `path_key` and `entry_exists`); same device (fail `CROSS_DEVICE` if not); record folders to create | intent |
 | intent | `mkdir_one` each missing folder; `rename_noreplace(src, dst)` (or `src→via` for case-only); fsync both parents | applied (or staged for case-only) |
 | staged | `rename_noreplace(via, dst)`; fsync parent | applied |
 | applied | stat `dst` equals expected size and mtime; DB: `path`, `path_key`, `row_version+1`, op `committed` in one transaction | committed |
@@ -394,8 +394,10 @@ safety net on top of undo.
 - **Per-file, resumable batches.** When file 212 of 300 fails with a per-file error, that unit is
   recorded and the batch continues. The result page lists every unit with its outcome; "Retry
   failed" makes a new draft from the failed units.
-- **Errors that stop the batch:** `LIBRARY_NOT_MOUNTED`, `OUT_OF_SPACE`, `IO_ERROR`, `INTERNAL`,
-  and three consecutive `PERMISSION`. Remaining operations become `skipped`, the batch `stopped`.
+- **Errors that stop the batch:** `LIBRARY_NOT_MOUNTED`, `CROSS_DEVICE` (the move's
+  src and dst are on different devices), `OUT_OF_SPACE`, `IO_ERROR`, `INTERNAL`,
+  and three consecutive `PERMISSION`. Remaining operations become `skipped`, the
+  batch `stopped`.
 - **Cancel** takes effect between units: the remaining operations are `skipped` and the batch is
   `cancelled`.
 - **One writer.** The server process takes an exclusive `fcntl.flock` on `state/writer.lock` at

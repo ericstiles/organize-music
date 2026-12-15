@@ -11,6 +11,8 @@ content is at exactly one of ``{src, via, dst}`` and is never lost or duplicated
 
 from __future__ import annotations
 
+import errno
+import logging
 import os
 import sqlite3
 from pathlib import Path
@@ -26,6 +28,19 @@ from organize_music.ops.oplog_repo import OplogRepo
 from organize_music.paths import path_key
 
 NOW = "2026-03-01T00:00:00Z"
+
+# The error-code vocabulary documented by plan §6.4 (docs/WEB_UI_PLAN.md,
+# "Errors that stop the batch"). A move's same-device failure must use one of
+# these documented codes rather than an invented one; CROSS_DEVICE was added
+# to the plan's list by this ticket (organize_music-fcj).
+PLAN_6_4_CODES = {
+    "LIBRARY_NOT_MOUNTED",
+    "CROSS_DEVICE",
+    "OUT_OF_SPACE",
+    "IO_ERROR",
+    "INTERNAL",
+    "PERMISSION",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -221,6 +236,52 @@ def test_move_happy_path_cleans_the_emptied_source_folder(tmp_path: Path) -> Non
 
 
 # --------------------------------------------------------------------------- #
+# cleanup after commit: best effort, logged (PLAN §6.2)
+# --------------------------------------------------------------------------- #
+
+
+class _RmdirFailFs(RealFs):
+    """A RealFs whose ``rmdir_if_empty`` raises a plain OSError (EIO)."""
+
+    def rmdir_if_empty(self, path: Path) -> bool:
+        raise OSError(errno.EIO, "simulated I/O error during rmdir")
+
+
+def test_cleanup_error_is_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A real rmdir error during the committed step is logged at WARNING.
+
+    PLAN §6.2 specifies the committed step's cleanup as "best effort, logged":
+    the walk stops at the failing folder and the op still ends committed.
+    """
+    env = build_env(tmp_path, "a/one.mp3", "b/one.mp3", b"cleanup-error-bytes")
+    with caplog.at_level(logging.WARNING, logger="organize_music.ops.move"):
+        out = run_move(get_op(env), env.ctx(_RmdirFailFs()))
+    assert out.state == "committed"  # a cleanup error never fails the op
+    # The folder that failed to remove is left on disk...
+    assert (env.root / "a").exists()
+    # ...and the failure was logged at WARNING, naming the directory.
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(str(env.root / "a") in m for m in messages)
+
+
+def test_cleanup_of_a_nonempty_folder_is_not_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The normal ENOTEMPTY ``False`` return stops the walk silently.
+
+    ``rmdir_if_empty`` returns ``False`` (no exception) for a non-empty
+    folder; that is not an error, so nothing may be logged.
+    """
+    env = build_env(tmp_path, "a/one.mp3", "b/one.mp3", b"nonempty-bytes")
+    (env.root / "a/two.mp3").write_bytes(b"stays-behind")
+    with caplog.at_level(logging.WARNING, logger="organize_music.ops.move"):
+        out = run_move(get_op(env), env.ctx(RealFs()))
+    assert out.state == "committed"
+    assert (env.root / "a/two.mp3").is_file()  # the walk stopped at 'a'
+    assert [r for r in caplog.records if r.name == "organize_music.ops.move"] == []
+
+
+# --------------------------------------------------------------------------- #
 # collision: dst on disk, dst in DB only
 # --------------------------------------------------------------------------- #
 
@@ -280,6 +341,29 @@ def test_src_size_changed_fails_precondition_and_marks_row_changed(tmp_path: Pat
     # The move never happened.
     assert (env.root / "a/one.mp3").exists()
     assert not (env.root / "a/new/one.mp3").exists()
+
+
+# --------------------------------------------------------------------------- #
+# same device: src and dst on different devices fails with a documented code
+# --------------------------------------------------------------------------- #
+
+
+class _CrossDeviceFs(RealFs):
+    """A RealFs whose ``same_device`` always reports ``False``."""
+
+    def same_device(self, *paths: Path) -> bool:
+        return False
+
+
+def test_cross_device_failure_uses_a_plan_documented_code(tmp_path: Path) -> None:
+    env = build_env(tmp_path, "a/one.mp3", "b/one.mp3", b"cross-device-bytes")
+    out = run_move(get_op(env), env.ctx(_CrossDeviceFs()))
+    assert out.state == "failed"
+    # The planned step fails before any disk change, and the code it records
+    # must be one documented by plan §6.4, not an invented one.
+    assert out.error_code in PLAN_6_4_CODES
+    assert (env.root / "a/one.mp3").read_bytes() == b"cross-device-bytes"
+    assert not (env.root / "b/one.mp3").exists()
 
 
 # --------------------------------------------------------------------------- #
