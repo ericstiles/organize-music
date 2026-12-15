@@ -423,6 +423,10 @@ def test_confirm_when_run_move_raises_mid_move(tmp_path: Path) -> None:
     dconn = _open_conn(env.state / "drafts.db")
     assert dconn.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == 0
     dconn.close()
+    # The library batch is settled to stopped: the op is left active for
+    # startup recovery, and stopped is terminal for this tracer.
+    (batch,) = env.library_batches()
+    assert batch["state"] == "stopped"
 
 
 def test_confirm_when_run_move_raises_before_any_step(tmp_path: Path) -> None:
@@ -451,6 +455,35 @@ def test_confirm_when_run_move_raises_before_any_step(tmp_path: Path) -> None:
     (op,) = conn.execute("SELECT state FROM operations").fetchall()
     conn.close()
     assert op["state"] == "planned"
+    # The library batch is settled to stopped: the op is left planned for
+    # startup recovery, and stopped is terminal for this tracer.
+    (batch,) = env.library_batches()
+    assert batch["state"] == "stopped"
+
+
+def test_confirm_when_run_move_raises_counts_the_op_into_the_batch(tmp_path: Path) -> None:
+    """A raised confirm counts the op into the batch and stops it: total 1,
+    failed 1, succeeded 0, state stopped (the op is left active for startup
+    recovery; re-tallying belongs to the later batch runner)."""
+    env = Env(tmp_path)
+    assert env.preview("001-Renamed.mp3").status_code == 200
+    draft_batch_id = env.draft_batch_id()
+    real_run_move = rename_confirm.run_move
+
+    def boom(op, ctx):
+        raise OSError("library root vanished")
+
+    rename_confirm.run_move = boom
+    try:
+        resp = env.client.post(f"/batches/{draft_batch_id}/confirm")
+    finally:
+        rename_confirm.run_move = real_run_move
+    assert resp.status_code == 200
+    (batch,) = env.library_batches()
+    assert batch["state"] == "stopped"
+    assert int(batch["total"]) == 1
+    assert int(batch["succeeded"]) == 0
+    assert int(batch["failed"]) == 1
 
 
 def test_confirm_with_server_owned_lock_succeeds(tmp_path: Path) -> None:
