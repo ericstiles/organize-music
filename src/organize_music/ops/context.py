@@ -3,8 +3,8 @@
 :class:`OpContext` bundles the filesystem interface, the operation log, the
 write connection and the clock a move op needs, plus the library and work
 directories.  It is frozen, so an op receives an immutable view of its
-environment.  The two failure classes the engine raises on the disk-check and
-the collision-check live here too, next to the context that carries them.
+environment.  Failures are recorded as error codes on the op row (see
+``ops/move.py``); no exception classes live here.
 """
 
 from __future__ import annotations
@@ -36,21 +36,3 @@ class OpContext:
     oplog: OplogRepo
     conn: sqlite3.Connection
     clock: Callable[[], str]
-
-
-class PreconditionFailed(Exception):
-    """The source no longer matches the op's precondition (PLAN §6.1).
-
-    Raised when a re-stat of the source, or a re-read of the row, no longer
-    matches ``(expect_size, expect_mtime_ns, expect_row_version)``. The move is
-    abandoned and the row is marked ``'changed'``.
-    """
-
-
-class Collision(Exception):
-    """The destination is already occupied (PLAN §6.2).
-
-    Raised when the target path is taken, either by a row in ``files`` (its
-    collision key) or by an entry on disk. The move is abandoned; nothing is
-    moved.
-    """

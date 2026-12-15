@@ -1,5 +1,4 @@
 """The move operation: the tracer's one mutation (PLAN §6.2, issue b8p.22).
-
 ``run_move`` drives one operation through the §6.2 table
 ``planned -> intent -> [staged] -> applied -> committed`` and stops at a
 terminal state. It renames exactly one file, journaled in the operation log,
@@ -11,6 +10,7 @@ or collision fails the op without moving the file.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -21,10 +21,11 @@ from organize_music.ops.oplog_repo import Operation
 from organize_music.ops.states import TERMINAL
 from organize_music.paths import is_case_only, path_key, resolve_target
 
+_log = logging.getLogger(__name__)
+
 
 def plan_move_params(src: str, dst: str, op_id_hint: str) -> dict[str, object]:
     """The ``params_json`` a move op starts with (PLAN §6.2).
-
     ``via`` is the intermediate name for a case-only rename (``<parent>/
     .om-<op_id>.tmp`` in the source folder); ``created_dirs`` is filled in by
     :func:`run_move`. ``dst_root`` is ``'library'`` (quarantine is later).
@@ -145,15 +146,15 @@ def _applied(op: Operation, ctx: OpContext) -> Operation:
 
 def _cleanup_empty_dirs(ctx: OpContext, op: Operation) -> None:
     """Remove emptied source folders up to (not including) the library root.
-
-    Each ``rmdir_if_empty`` only removes an empty directory; a non-empty folder
-    or any error stops the walk -- best effort, never a failed op.
+    A non-empty folder stops the walk; a real ``rmdir`` error is logged before
+    stopping (PLAN §6.2: "best effort, logged") -- cleanup never fails the op.
     """
     parent = (ctx.root / op.expect_path).parent
     while parent != ctx.root:
         try:
             removed = ctx.fs.rmdir_if_empty(parent)
-        except OSError:
+        except OSError as exc:
+            _log.warning("best-effort cleanup of %s failed: %s", parent, exc)
             removed = False
         if not removed:
             break
