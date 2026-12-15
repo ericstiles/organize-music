@@ -70,5 +70,12 @@ jobs:
 
       # Any advisory accepted must be listed here with --ignore-vuln <ID> and a
       # YAML comment giving the reason and date. None are accepted.
+      #
+      # Freeze the installed environment with the editable project excluded,
+      # then audit that pinned file. `pip-audit --strict --skip-editable` can
+      # never pass (--strict turns a skipped distribution into a failure), so
+      # the local project must be frozen out rather than skipped.
       - name: Audit dependencies
-        run: pip-audit --strict --skip-editable
+        run: |
+          pip freeze --exclude-editable > "$RUNNER_TEMP/audit-reqs.txt"
+          pip-audit --strict --no-deps --disable-pip -r "$RUNNER_TEMP/audit-reqs.txt"
