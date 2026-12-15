@@ -1,11 +1,13 @@
 """Confirm side of rename-one (b8p.30, PLAN §6.4/§9.4): re-check the draft's
 ``row_version`` precondition, consume it, copy it into library.db, run
 ``run_move`` and settle the batch, gating an unmounted declared mount.
+
+The settle logic and the result-page rendering live in
+:mod:`organize_music.web.batch_result` (split out by the 200-line limit).
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
@@ -21,8 +23,10 @@ from organize_music.mount import unmounted_mount_point
 from organize_music.ops.context import OpContext
 from organize_music.ops.mirror import make_mirror
 from organize_music.ops.move import run_move
-from organize_music.ops.oplog_repo import Operation, OplogRepo
+from organize_music.ops.oplog_repo import OplogRepo
+from organize_music.ops.states import TERMINAL
 from organize_music.web import drafts
+from organize_music.web.batch_result import _render, _settle_batch, settle_batch
 
 _LOG = logging.getLogger(__name__)
 
@@ -47,13 +51,6 @@ def _schema_ok(conn: sqlite3.Connection, db_path: Path) -> bool:
     except sqlite3.Error as exc:
         _LOG.warning("confirm probe failed for %s: %s", db_path, exc)
         return False
-
-
-def _dst_of(params_json: str) -> str | None:
-    try:
-        return json.loads(params_json).get("dst")
-    except (json.JSONDecodeError, AttributeError):
-        return None
 
 
 def confirm(request: Request, batch_id: int) -> Response:
@@ -121,7 +118,19 @@ def _confirm_in_conn(
     try:
         final = run_move(oplog.get(op_id), ctx)
     except Exception as exc:  # noqa: BLE001 - op stays where it stopped; recovery re-runs
+        # run_move raises only while the op is durable and non-terminal (it
+        # returns only from terminal states); startup recovery re-runs it.
         _LOG.warning("confirm %s: run_move raised %s", batch_id, exc)
+        op = oplog.get(op_id)
+        if op.state in TERMINAL:
+            # A terminal op here would break run_move's contract: fail loudly
+            # rather than guess (the b8p.26 dispatcher guards the same way,
+            # ops/recover.py).
+            raise RuntimeError(
+                f"confirm {batch_id}: run_move raised but op {op_id} is terminal "
+                f"in {op.state!r} (expected a durable non-terminal state)"
+            ) from exc
+        settle_batch(conn, lib_batch_id, op.state)
         msg = f"stopped with {type(exc).__name__}; it will be recovered at the next startup"
         return _render(request, batch_id, draft, None, msg, None, 200)
     _settle_batch(conn, lib_batch_id, final)
@@ -150,51 +159,3 @@ def _copy_batch(conn: sqlite3.Connection, draft: drafts.Draft) -> tuple[int, int
         conn.rollback()
         raise
     return batch_id, int(op_cur.lastrowid)
-
-
-def _settle_batch(conn: sqlite3.Connection, batch_id: int, final: Operation) -> None:
-    """Count the one op's outcome into the batch and end it."""
-    if final.state == "committed":
-        state, succeeded, failed = "completed", 1, 0
-    else:
-        state, succeeded, failed = "completed_with_errors", 0, 1
-    conn.execute(
-        "UPDATE batches SET state = ?, total = 1, succeeded = ?, failed = ?, "
-        "skipped = 0, finished_at = ? WHERE batch_id = ?",
-        (state, succeeded, failed, _utcnow(), batch_id),
-    )
-    conn.commit()
-
-
-def _ctx(
-    batch_id: int,
-    draft: drafts.Draft | None,
-    final: Operation | None,
-    halted: str | None,
-    error: dict[str, str] | None,
-) -> dict[str, object]:
-    return {
-        "batch_id": batch_id,
-        "file_id": draft.file_id if draft else None,
-        "old_path": draft.expect_path if draft else None,
-        "new_path": _dst_of(draft.params_json) if draft else None,
-        "state": final.state if final else None,
-        "error_code": final.error_code if final else None,
-        "halted": halted,
-        "error": error,
-    }
-
-
-def _render(
-    request: Request,
-    batch_id: int,
-    draft: drafts.Draft | None,
-    final: Operation | None,
-    halted: str | None,
-    error: tuple[str, str] | None,
-    status_code: int,
-) -> Response:
-    template = request.app.state.templates
-    err = {"code": error[0], "message": error[1]} if error else None
-    context = _ctx(batch_id, draft, final, halted, err)
-    return template.TemplateResponse(request, "batch_result.html", context, status_code=status_code)
