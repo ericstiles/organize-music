@@ -64,6 +64,7 @@ class Lib:
         db_dir = self.work_dir / "db"
         db_dir.mkdir(parents=True, exist_ok=True)
         db_path = db_dir / "library.db"
+        self.db_path = db_path
         self.conn = _open_conn(db_path)
         migrate(self.conn, db_path, db_dir / "backups", NOW)
         self.root.mkdir(parents=True, exist_ok=True)
