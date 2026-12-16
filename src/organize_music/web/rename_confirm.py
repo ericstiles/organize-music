@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import Request
 from fastapi.responses import Response
@@ -36,12 +37,13 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _schema_ok(conn: sqlite3.Connection) -> bool:
+def _schema_ok(conn: sqlite3.Connection, db_path: Path) -> bool:
     """True when the database has the migrated ``files`` table."""
     try:
         conn.execute("SELECT 1 FROM files LIMIT 1").fetchone()
         return True
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        _LOG.warning("confirm probe failed for %s: %s", db_path, exc)
         return False
 
 
@@ -87,7 +89,7 @@ def _confirm_in_conn(
     The draft is consumed before the copy: a crash in between loses the draft
     but changes nothing; a crash after the copy leaves the op for recovery.
     """
-    if not _schema_ok(conn):
+    if not _schema_ok(conn, state.db_path):
         return _render(request, batch_id, None, None, None, _NOT_INIT, 503)
     dconn = drafts.open_drafts(state.state_dir)
     try:
@@ -116,8 +118,7 @@ def _confirm_in_conn(
     )
     try:
         final = run_move(oplog.get(op_id), ctx)
-    except Exception as exc:  # noqa: BLE001 - the op stays where it stopped
-        # run_move stops only in terminal states; startup recovery re-runs it.
+    except Exception as exc:  # noqa: BLE001 - op stays where it stopped; recovery re-runs
         _LOG.warning("confirm %s: run_move raised %s", batch_id, exc)
         msg = f"stopped with {type(exc).__name__}; it will be recovered at the next startup"
         return _render(request, batch_id, draft, None, msg, None, 200)

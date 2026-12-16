@@ -13,6 +13,7 @@ precondition, copies the batch and its op into ``library.db`` and runs
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -27,6 +28,8 @@ from organize_music.web import drafts, rename_confirm
 
 router = APIRouter()
 
+_LOG = logging.getLogger(__name__)
+
 
 def _utcnow() -> str:
     """A UTC timestamp for the draft rows."""
@@ -34,12 +37,27 @@ def _utcnow() -> str:
 
 
 def _reader(request: Request) -> Iterator[sqlite3.Connection | None]:
-    """A read-only connection to library.db for one request (None if missing)."""
+    """A read-only connection to library.db for one request (None if unusable).
+
+    An unusable database is logged (plan §8: every error is logged): present
+    but unopenable or unprobed (corrupt or unreadable) at warning; a missing
+    file — the expected fresh state — at info, so a fresh install produces no
+    warnings. The probe mirrors the healthz ``_db_ok`` (app.py): opening is
+    lazy, so a corrupt file can pass ``open_reader`` and fail on the first query.
+    """
+    db_path = request.app.state.db_path
     conn: sqlite3.Connection | None = None
     try:
-        conn = open_reader(request.app.state.db_path)
-    except sqlite3.Error:
-        pass
+        conn = open_reader(db_path)
+        conn.execute("SELECT 1 FROM files LIMIT 1").fetchone()
+    except sqlite3.Error as exc:
+        if conn is not None:
+            conn.close()
+        if db_path.is_file():
+            _LOG.warning("could not open %s: %s", db_path, exc)
+        else:
+            _LOG.info("library database not present: %s", db_path)
+        conn = None
     if conn is None:
         yield None
         return
@@ -142,7 +160,7 @@ def rename_preview(
             row,
             None,
             None,
-            {"code": "INVALID_NAME", "message": "filename only, same folder: no '/'"},
+            {"code": "INVALID_INPUT", "message": "filename only, same folder: no '/'"},
             status_code=422,
         )
     folder = row.path.rsplit("/", 1)[0] if "/" in row.path else ""
@@ -151,7 +169,12 @@ def rename_preview(
         validate_relative(joined)
     except InvalidPath as exc:
         return _form_page(
-            request, row, None, None, {"code": "INVALID_NAME", "message": str(exc)}, status_code=422
+            request,
+            row,
+            None,
+            None,
+            {"code": "INVALID_INPUT", "message": str(exc)},
+            status_code=422,
         )
     dconn = drafts.open_drafts(request.app.state.state_dir)
     try:

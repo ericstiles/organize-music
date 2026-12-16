@@ -545,6 +545,9 @@ missing row (status `gone`; history kept). Operations are refused on files that 
 - **Logging:** every error is logged as structured JSON with the code, op, batch, file id, and
   traceback for `INTERNAL` and `IO_ERROR`. Log lines carry file ids, not full paths; paths are in
   the DB.
+- Web-level guard codes (`NOT_FOUND`, `NOT_PRESENT`, `NOT_INITIALISED`, `LIBRARY_NOT_CONFIGURED`,
+  `WRITER_BUSY`) answer a single request on the HTML pages; they sit outside the batch vocabulary
+  above and never stop a batch.
 - A test asserts that no `except` clause in `src/` has a body of just `pass`.
 
 ## 9. Web application

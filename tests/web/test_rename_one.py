@@ -22,11 +22,13 @@ The web layer's end-to-end mutation, written test-first:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from organize_music.config import load_config
@@ -244,6 +246,9 @@ def test_new_name_with_path_traversal_is_422(tmp_path: Path) -> None:
     env = Env(tmp_path)
     resp = env.preview("../x.mp3")
     assert resp.status_code == 422
+    # The 422 carries the documented plan §8 code (the §8 table documents
+    # INVALID_INPUT, not a name-specific code).
+    assert "INVALID_INPUT" in resp.text
     # No draft was stored and nothing moved.
     db = env.state / "drafts.db"
     if db.is_file():
@@ -257,7 +262,35 @@ def test_new_name_with_a_folder_is_422(tmp_path: Path) -> None:
     # Filename only, same folder: a '/' in the typed name would be a move to
     # another folder, which is out of scope for this tracer.
     env = Env(tmp_path)
-    assert env.preview("other/x.mp3").status_code == 422
+    resp = env.preview("other/x.mp3")
+    assert resp.status_code == 422
+    assert "INVALID_INPUT" in resp.text
+
+
+def test_overlong_name_is_422_invalid_input(tmp_path: Path) -> None:
+    # A name without '/' that still fails validate_relative (a segment over
+    # 120 characters) takes the InvalidPath branch; the 422 carries the
+    # documented plan §8 code INVALID_INPUT.
+    env = Env(tmp_path)
+    resp = env.preview("a" * 130 + ".mp3")
+    assert resp.status_code == 422
+    assert "INVALID_INPUT" in resp.text
+
+
+def test_corrupt_database_is_logged_and_503(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A corrupt library.db answers 503 not-initialised, and the open failure
+    is logged at warning naming the database file (plan §8: every error is
+    logged; /healthz already logs the same corruption at warning)."""
+    env = Env(tmp_path)
+    env.db.write_bytes(b"not-a-sqlite-database" * 16)
+    with caplog.at_level(logging.WARNING, logger="organize_music.web.routes_rename_one"):
+        resp = env.client.get(f"/files/{env.file_id}/rename")
+    assert resp.status_code == 503
+    assert any(
+        rec.levelno == logging.WARNING and str(env.db) in rec.getMessage() for rec in caplog.records
+    )
 
 
 def test_confirm_with_mutations_disabled_is_403(tmp_path: Path) -> None:
