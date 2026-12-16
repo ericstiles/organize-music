@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import sqlite3
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -588,3 +589,34 @@ def test_confirm_with_a_mounted_declared_mount_point_succeeds(
     assert resp.status_code == 200
     assert (env.root / "artist/album/001-Renamed.mp3").read_bytes() == CONTENT
     assert not (env.root / REL).exists()
+
+
+def test_preview_stores_the_nfc_name(tmp_path: Path) -> None:
+    """A decomposed (NFD) hand-typed name is stored and written NFC (PLAN §6.6).
+
+    A browser may send the typed name in decomposed form. The preview must store
+    the NFC-normalised destination -- the value ``validate_relative`` returns --
+    in the draft's ``params_json`` so a renamed file is written NFC and the
+    committed ``files.path`` is NFC too. The on-disk name is asserted through an
+    NFC-normalised comparison: a filesystem may keep its own normalisation form
+    (APFS stores decomposed), but the name the tool writes is the NFC one.
+    """
+    env = Env(tmp_path, rel="a/original.mp3", content=b"nfc-track-bytes")
+    nfd_name = unicodedata.normalize("NFD", "songé.mp3")
+    resp = env.preview(nfd_name)
+    assert resp.status_code == 200
+    # The draft op stores the NFC-normalised dst, not the raw (NFD) form.
+    dconn = _open_conn(env.state / "drafts.db")
+    op = dconn.execute("SELECT params_json FROM operations ORDER BY op_id DESC LIMIT 1").fetchone()
+    dconn.close()
+    assert op is not None
+    nfc = unicodedata.normalize("NFC", "a/songé.mp3")
+    assert json.loads(op["params_json"])["dst"] == nfc
+    # Confirming renames to the NFC name on disk and in files.path.
+    assert env.confirm().status_code == 200
+    names = os.listdir(env.root / "a")
+    assert len(names) == 1
+    assert unicodedata.normalize("NFC", names[0]) == unicodedata.normalize("NFC", "songé.mp3")
+    row = env.library_row()
+    assert row["path"] == nfc
+    assert int(row["row_version"]) == 2

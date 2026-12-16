@@ -166,7 +166,7 @@ def rename_preview(
     folder = row.path.rsplit("/", 1)[0] if "/" in row.path else ""
     joined = f"{folder}/{new_name}" if folder else new_name
     try:
-        validate_relative(joined)
+        normalized = validate_relative(joined)
     except InvalidPath as exc:
         return _form_page(
             request,
@@ -176,6 +176,10 @@ def rename_preview(
             {"code": "INVALID_INPUT", "message": str(exc)},
             status_code=422,
         )
+    # ``validate_relative`` returns the NFC-normalised path; store (and show) that
+    # form, not the raw typed string, so a browser-sent decomposed (NFD) name is
+    # written NFC (PLAN §6.6).
+    dst_rel = str(normalized)
     dconn = drafts.open_drafts(request.app.state.state_dir)
     try:
         batch_id = drafts.save_draft(
@@ -183,7 +187,7 @@ def rename_preview(
             new_name=new_name,
             file_id=row.file_id,
             src_rel=row.path,
-            dst_rel=joined,
+            dst_rel=dst_rel,
             size=row.size,
             mtime_ns=row.mtime_ns,
             row_version=row.row_version,
@@ -191,7 +195,7 @@ def rename_preview(
         )
     finally:
         dconn.close()
-    return _form_page(request, row, batch_id, joined)
+    return _form_page(request, row, batch_id, dst_rel)
 
 
 @router.post("/batches/{batch_id}/confirm")
