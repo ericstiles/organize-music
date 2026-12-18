@@ -5,10 +5,9 @@
 under the row's folder, filename only) with ``paths.validate_relative`` and
 stores a draft batch with one planned move op in ``state_dir/drafts.db``; it
 changes nothing on disk and works while mutations are disabled (PLAN §9.4).
-``POST /batches/{batch_id}/confirm`` (implemented in
-:mod:`rename_confirm`) re-checks the row's ``row_version`` against the draft's
-precondition, copies the batch and its op into ``library.db`` and runs
-``run_move`` synchronously, rendering the result.
+``POST /batches/{batch_id}/confirm`` (implemented in :mod:`rename_confirm`)
+re-checks the row's ``row_version``, copies the batch and its op into
+``library.db`` and runs ``run_move`` synchronously, rendering the result.
 """
 
 from __future__ import annotations
@@ -39,11 +38,10 @@ def _utcnow() -> str:
 def _reader(request: Request) -> Iterator[sqlite3.Connection | None]:
     """A read-only connection to library.db for one request (None if unusable).
 
-    An unusable database is logged (plan §8: every error is logged): present
-    but unopenable or unprobed (corrupt or unreadable) at warning; a missing
-    file — the expected fresh state — at info, so a fresh install produces no
-    warnings. The probe mirrors the healthz ``_db_ok`` (app.py): opening is
-    lazy, so a corrupt file can pass ``open_reader`` and fail on the first query.
+    Unusable is logged (plan §8: every error is logged): present but corrupt or
+    unreadable at warning; a missing file — the expected fresh state — at info.
+    The probe mirrors healthz ``_db_ok`` (app.py): opening is lazy, so a corrupt
+    file can pass ``open_reader`` and fail on the first query.
     """
     db_path = request.app.state.db_path
     conn: sqlite3.Connection | None = None
@@ -153,8 +151,7 @@ def rename_preview(
             status_code=422,
         )
     if "/" in new_name:
-        # Filename only, same folder: a '/' would be a move to another folder,
-        # which is out of scope for this tracer.
+        # Filename only, same folder: a '/' would be a move out of scope for this tracer.
         return _form_page(
             request,
             row,
@@ -176,9 +173,7 @@ def rename_preview(
             {"code": "INVALID_INPUT", "message": str(exc)},
             status_code=422,
         )
-    # ``validate_relative`` returns the NFC-normalised path; store (and show) that
-    # form, not the raw typed string, so a browser-sent decomposed (NFD) name is
-    # written NFC (PLAN §6.6).
+    # validate_relative returns NFC; store (and show) that, not the raw string (PLAN §6.6).
     dst_rel = str(normalized)
     dconn = drafts.open_drafts(request.app.state.state_dir)
     try:

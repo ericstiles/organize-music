@@ -607,7 +607,8 @@ def test_preview_stores_the_nfc_name(tmp_path: Path) -> None:
     assert resp.status_code == 200
     # The draft op stores the NFC-normalised dst, not the raw (NFD) form.
     dconn = _open_conn(env.state / "drafts.db")
-    op = dconn.execute("SELECT params_json FROM operations ORDER BY op_id DESC LIMIT 1").fetchone()
+    sql = "SELECT params_json FROM operations ORDER BY op_id DESC LIMIT 1"
+    op = dconn.execute(sql).fetchone()
     dconn.close()
     assert op is not None
     nfc = unicodedata.normalize("NFC", "a/songé.mp3")
