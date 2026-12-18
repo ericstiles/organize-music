@@ -9,7 +9,9 @@ Beads workflow" or says no human is present. Otherwise it is **interactive**.
   `git commit`, `git push` or `bd dolt push` unless asked. Local `bd` commands,
   including `bd update`, are fine for the task you were given.
 - **Unattended:** follow the workflow below. You may branch, commit, push and
-  open PRs.
+  open PRs. The git steps in Beads blocks and "Session Completion" sections
+  (`git pull --rebase`, a bare `git push`) are for interactive sessions. They
+  do not apply to these runs: use only the git commands in this workflow.
 
 ## Pointers
 
@@ -33,6 +35,9 @@ For unattended runs only.
 - Never skip, delete or loosen a test to make the quality gate pass.
 - Add notes only with `bd update <id> --append-notes "<line>"`, never `--notes`.
 - **Copy bead ids, never retype them.**
+- Never write real host names, IP addresses, usernames or home or library paths
+  into notes, PR text, commit messages or files: use the environment variable
+  `AGENTS_LOCAL.md` names for them (e.g. `$PI_HOST`).
 
 ### Main path
 
@@ -40,6 +45,8 @@ For unattended runs only.
    `bd bootstrap --non-interactive`).
 2. **Pick:** take the first item of
    `bd ready --json --exclude-type epic --exclude-label owner-present --sort priority`
+   If your prompt gives another pick command, use that one; if it says
+   `Work issue <id>`, take that issue.
 3. **Claim:** `bd update <id> --claim`, then `bd dolt push`. If the claim fails,
    sync and pick again.
 4. **Check the label:** if the bead has `review-fix`, follow
@@ -48,18 +55,20 @@ For unattended runs only.
    `git switch bd/<id>` (it tracks origin), then
    `git pull --ff-only origin bd/<id>`. If `bd/<id>` exists only locally, switch
    to it. Otherwise `git switch --no-track -c bd/<id> origin/main`. Never reset an
-   existing branch; if the pull fails, block the issue (`environment`).
+   existing branch. If the pull fails, do not commit, reset or push: block the
+   issue (blocker step, `environment`, with the git error).
 6. **Test first:** write the tests, see them fail, then write the code. Changes
    with no behavior to test (docs, config) need no new test.
 7. **Quality gate:** run the one in `AGENTS_LOCAL.md`. It must pass. After 3
-   failed fix attempts, block the issue: `environment` if the failure is outside
-   your change, otherwise `requirements`.
+   failed fix attempts, block the issue (blocker step): `environment` if the
+   failure is outside your change, otherwise `requirements`.
 8. **Push:** write the commit message to `/tmp/commit.txt`, then
    `git commit -F /tmp/commit.txt` and
    `git push -u origin bd/<id>:refs/heads/bd/<id>`.
 9. **PR:** if `gh pr view bd/<id> --json url,state` shows an open PR, reuse it.
    Otherwise write the body, including `Bead: <id>`, to `/tmp/pr.md` and run
    `gh pr create --base main --title "<type>(<id>): <summary>" --body-file /tmp/pr.md`.
+   The body names the new tests and pastes their failing output from step 6.
 10. **Finish:** `bd update <id> --append-notes "PR: <url>"`, `bd dolt push`. Leave
     the issue `in_progress`. Print the PR URL on its own line, then `RUN_DONE` on
     its own line, and stop.
@@ -77,17 +86,25 @@ Print the marker alone on its own line. Success is `RUN_DONE` (step 10).
 **Requeue step, `RUN_REQUEUED`:** another bead must be finished first.
 
 1. If that bead does not exist, file it per `docs/AGENTS_NEW_ISSUE.md`.
-2. `bd dep add <id> <blocker>`
-3. If you have changes, commit them as `wip(<id>): <summary>`, push, and note
+2. `bd dep add <id> <blocker>`. If bd says the dependency
+   `already exists with type` another one: `bd dep remove <id> <blocker>`, add
+   it again, and name the old type in the note of step 4.
+3. Leave the clone clean (the next run works in it). With changes but no branch:
+   `git switch --no-track -c bd/<id> origin/main`. If `git status --porcelain`
+   lists anything: `git add -A && git commit -m "wip(<id>): <summary>"`. If
+   `git log origin/main..bd/<id>` lists commits:
+   `git push -u origin bd/<id>:refs/heads/bd/<id>` and note
    `WIP: bd/<id> - <what is done>`.
 4. Note `REQUEUED: blocked by <blocker>: <why>`
-5. `bd unclaim <id>`, `bd dolt push`, print `RUN_REQUEUED`.
+5. `bd unclaim <id>`, `bd dolt push`, check `git status --porcelain` is empty,
+   print `RUN_REQUEUED`.
 
 **Blocker step, `RUN_BLOCKED`:** only a human can unblock it.
 
-1. If you have changes, commit them as `wip(<id>): <summary>` and push.
+1. Commit any changes as in requeue step 3 and push them, leaving
+   `git status --porcelain` empty.
 2. `bd update <id> --status blocked --append-notes "BLOCKED: <kind>: <why>. Unblock by: <what a human must do>"`
-   where `<kind>` is `requirements`, `access`, `sandbox-denied` or `environment`.
+   where `<kind>` is one of `requirements`, `access`, `sandbox-denied`, `environment`.
 3. `bd dolt push`, print `RUN_BLOCKED`.
 
 ## Sandbox facts

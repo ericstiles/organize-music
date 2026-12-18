@@ -7,6 +7,10 @@ hard limits there still apply.
 `hermes-review` creates these when it rejects a PR. The issue names the PR number
 `N`, the branch `bd/<T>` and the original issue `T`. `F` is your issue.
 
+Your branch is `bd/<T>`, never `bd/<F>`. Wherever AGENTS.md pushes `bd/<id>`
+(WIP commits in the requeue and blocker steps), push this branch instead:
+`git push origin bd/<T>:refs/heads/bd/<T>`.
+
 ## Review fix
 
 1. Check out the EXISTING branch without resetting it:
@@ -36,8 +40,9 @@ If a point can only be fixed by fixing what open bead `B` describes (check with
   exact line; the reviewer closes `B` on merge, so do NOT close it). Name `B` in
   the commit message and in `gh pr comment <N> --body "Also fixes B: <why>"`.
 - **`B` is claimed by someone else:** do not touch it. Requeue `F` behind `B`
-  (requeue step). In place of its branch step, commit and push anything
-  uncommitted to `bd/<T>`, never delete that branch, note
+  (requeue step). In place of its branch step,
+  commit and push anything uncommitted to `bd/<T>`
+  (`git push origin bd/<T>:refs/heads/bd/<T>`), never delete that branch, note
   `WIP: bd/<T> - <what is done>` on `F` if you pushed, and leave
   `git status --porcelain` empty. Name `B` and its assignee in the `REQUEUED:`
   note.
