@@ -411,7 +411,12 @@ safety net on top of undo.
 - **Startup.** Acquire the lock, run migrations, check that the library is mounted (§6.5), then run
   `recover` over every operation in `intent`, `staged`, `parked`, or `applied` **before** the
   worker accepts jobs. Jobs left `running` become `interrupted`. If the library isn't mounted, the
-  server starts read-only, and every mutation and recovery waits with `LIBRARY_NOT_MOUNTED`.
+  server starts read-only, and every mutation and recovery waits with `LIBRARY_NOT_MOUNTED`. In
+  the tracer the mutation side of that promise is the confirm guard: when the config flag
+  `library_mount_is_mount_point` (false by default) declares `library_mount` the mount point of a
+  real filesystem and the mount point is no longer a mount point, confirm refuses with 503
+  `LIBRARY_NOT_MOUNTED` before taking the writer lock. A dev layout (flag off, an ordinary
+  directory) is never an unplugged drive and keeps mutating.
 
 ### 6.5 Durability
 - Writer connection: `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`. Readers:

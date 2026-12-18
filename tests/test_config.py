@@ -46,6 +46,7 @@ def test_file_values_win_over_defaults(tmp_path: Path, monkeypatch: pytest.Monke
         folder_format="${artist}/${title}.${ext}",
         skip_folders=("junk", "copies"),
         library_mount=Path("/media/ets04uga/Extreme"),
+        library_mount_is_mount_point=False,
         work_dir=Path("/media/ets04uga/Extreme/PlaceHereToKeepFromWork/_organize_music_work"),
         purge_dir=Path("/media/ets04uga/Extreme/PlaceHereToKeepFromWork/purge"),
         state_dir=Path("/home/pi/.local/share/organize_music"),
@@ -205,6 +206,7 @@ def test_new_web_keys_have_documented_defaults(
     config = load_config(None)
 
     assert config.library_mount == Path("/media/ets04uga/Extreme")
+    assert config.library_mount_is_mount_point is False
     assert config.work_dir == Path(
         "/media/ets04uga/Extreme/PlaceHereToKeepFromWork/_organize_music_work"
     )
@@ -252,3 +254,8 @@ def test_mutation_flag_must_be_a_bool(tmp_path: Path) -> None:
     # YAML `yes` parses to the bool True, so pin a non-bool string explicitly.
     with pytest.raises(ConfigError, match="mutations_enabled"):
         load_config(write(tmp_path, "mutations_enabled: 'yes'\n"))
+
+
+def test_mount_point_flag_must_be_a_bool(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="library_mount_is_mount_point"):
+        load_config(write(tmp_path, "library_mount_is_mount_point: 'yes'\n"))

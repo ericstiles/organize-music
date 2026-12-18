@@ -1,6 +1,6 @@
 """Confirm side of rename-one (b8p.30, PLAN §6.4/§9.4): re-check the draft's
 ``row_version`` precondition, consume it, copy it into library.db, run
-``run_move`` and settle the batch.
+``run_move`` and settle the batch, gating an unmounted declared mount.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from starlette.datastructures import State
 
 from organize_music.db.connection import WriterBusy, WriterLock, open_writer
 from organize_music.fsops.protocol import RealFs
+from organize_music.mount import unmounted_mount_point
 from organize_music.ops.context import OpContext
 from organize_music.ops.mirror import make_mirror
 from organize_music.ops.move import run_move
@@ -28,6 +29,7 @@ _LOG = logging.getLogger(__name__)
 _DISABLED = ("MUTATIONS_DISABLED", "mutations are disabled (config mutations_enabled: false)")
 _NOT_CONFIGURED = ("LIBRARY_NOT_CONFIGURED", "set the config 'library' path")
 _NOT_INIT = ("NOT_INITIALISED", "run the scan first")
+_NOT_MOUNTED = ("LIBRARY_NOT_MOUNTED", "the library is not mounted; plug the drive in and retry")
 _WRITER_BUSY = ("WRITER_BUSY", "another writer holds the lock")
 _STALE = ("PREVIEW_STALE", "the file changed since the preview; re-preview")
 
@@ -61,18 +63,19 @@ def confirm(request: Request, batch_id: int) -> Response:
         return _render(request, batch_id, None, None, None, _DISABLED, 403)
     if state.library_root is None:
         return _render(request, batch_id, None, None, None, _NOT_CONFIGURED, 503)
-    db_path = state.db_path
-    if not db_path.is_file():
+    if not state.db_path.is_file():
         return _render(request, batch_id, None, None, None, _NOT_INIT, 503)
+    # PLAN §6.4 "Startup": gate a declared-but-unmounted mount point before the writer lock
+    if unmounted_mount_point(state.library_mount, state.library_mount_is_mount_point):
+        return _render(request, batch_id, None, None, None, _NOT_MOUNTED, 503)
     if state.writer_lock is not None:
-        # The process owns the writer lock (serve holds it for the server's
-        # lifetime, PLAN §6.4 "One writer"); a second in-process acquisition
-        # is always denied, so write directly without re-acquiring.
-        conn = open_writer(db_path)
+        # The process owns the writer lock (serve holds it for its lifetime,
+        # PLAN §6.4 "One writer"); a second in-process flock is always denied.
+        conn = open_writer(state.db_path)
     else:
         try:
             with WriterLock(state.state_dir / "writer.lock"):
-                conn = open_writer(db_path)
+                conn = open_writer(state.db_path)
         except WriterBusy:
             return _render(request, batch_id, None, None, None, _WRITER_BUSY, 503)
     try:
@@ -84,9 +87,8 @@ def confirm(request: Request, batch_id: int) -> Response:
 def _confirm_in_conn(
     request: Request, state: State, conn: sqlite3.Connection, batch_id: int
 ) -> Response:
-    """Re-check the draft, copy it into library.db, run and settle the op.
-
-    The draft is consumed before the copy: a crash in between loses the draft
+    """Re-check the draft, copy it into library.db, run and settle the op: the
+    draft is consumed before the copy, so a crash in between loses the draft
     but changes nothing; a crash after the copy leaves the op for recovery.
     """
     if not _schema_ok(conn, state.db_path):
@@ -171,7 +173,6 @@ def _ctx(
     halted: str | None,
     error: dict[str, str] | None,
 ) -> dict[str, object]:
-    """The batch_result.html template context."""
     return {
         "batch_id": batch_id,
         "file_id": draft.file_id if draft else None,
@@ -193,7 +194,6 @@ def _render(
     error: tuple[str, str] | None,
     status_code: int,
 ) -> Response:
-    """Render batch_result.html for a confirm error or outcome."""
     template = request.app.state.templates
     err = {"code": error[0], "message": error[1]} if error else None
     context = _ctx(batch_id, draft, final, halted, err)

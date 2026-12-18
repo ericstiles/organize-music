@@ -42,6 +42,13 @@ skip_folders:
 # (os.path.ismount + that the library root exists); no CLI equivalent.
 library_mount: /media/ets04uga/Extreme
 
+# Set true when library_mount is the mount point of a real filesystem (this
+# sample: the Pi's exFAT volume). While true, confirm refuses with 503
+# LIBRARY_NOT_MOUNTED while the mount point is not mounted (drive unmounted
+# or unplugged). Leave false for a dev layout where library_mount is an
+# ordinary directory — the local UI keeps mutating.
+library_mount_is_mount_point: true
+
 # Scratch space for tmp copies and the JSONL operation-log mirror. Must be on the
 # same SSD as the library (so a move is an instant rename) and OUTSIDE the library.
 work_dir: /media/ets04uga/Extreme/PlaceHereToKeepFromWork/_organize_music_work
