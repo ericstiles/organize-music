@@ -17,6 +17,11 @@ The web layer's end-to-end mutation, written test-first:
   §6.4 "One writer"), the confirm skips the re-acquisition (a second
   in-process flock is always denied) and commits; a lock held by another
   holder still refuses with 503 WRITER_BUSY.
+* When the config declares ``library_mount`` a mount point
+  (``library_mount_is_mount_point: true``) but the directory is currently
+  unmounted (a plain tmp directory), the confirm refuses with 503
+  LIBRARY_NOT_MOUNTED before the writer lock (PLAN §6.4 "Startup"); a dev
+  layout (flag off, a plain directory) is never gated.
 """
 
 from __future__ import annotations
@@ -68,6 +73,7 @@ class Env:
         rel: str = REL,
         content: bytes = CONTENT,
         server_owned_lock: bool = False,
+        mount_declared: bool = False,
     ) -> None:
         self.root = tmp_path / "library"
         self.state = tmp_path / "state"
@@ -95,6 +101,7 @@ class Env:
             "work_dir": self.work,
             "purge_dir": self.purge,
             "mutations_enabled": mutations_enabled,
+            "library_mount_is_mount_point": mount_declared,
         }
         self.lock: WriterLock | None = None
         self.wconn: sqlite3.Connection | None = None
@@ -545,3 +552,39 @@ def test_two_inprocess_confirms_concurrent_both_commit(tmp_path: Path) -> None:
         assert all(b["succeeded"] == 1 and b["failed"] == 0 for b in batches)
     finally:
         env.close()
+
+
+def test_confirm_with_unmounted_mount_point_is_503_library_not_mounted(tmp_path: Path) -> None:
+    """PLAN §6.4 "Startup": the config declares ``library_mount`` a mount
+    point, but it is currently unmounted (a plain tmp directory, the shape of
+    the drive's mount point after unmount) — the confirm is gated before the
+    writer lock with 503 LIBRARY_NOT_MOUNTED. The dev layout (flag off, the
+    other tests in this file) never takes this gate."""
+    env = Env(tmp_path, mount_declared=True)
+    assert env.preview("001-Renamed.mp3").status_code == 200
+    resp = env.confirm()
+    assert resp.status_code == 503
+    assert "LIBRARY_NOT_MOUNTED" in resp.text
+    # Refused before any write: nothing moved, the draft survives, and no
+    # batch was copied into library.db.
+    assert (env.root / REL).read_bytes() == CONTENT
+    assert not (env.root / "artist/album/001-Renamed.mp3").exists()
+    dconn = _open_conn(env.state / "drafts.db")
+    assert dconn.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == 1
+    dconn.close()
+    assert env.library_batches() == []
+
+
+def test_confirm_with_a_mounted_declared_mount_point_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other side of the distinguishing signal: the same declared mount
+    point that is currently a mount point (simulated with the os.path.ismount
+    patch the serve tests use) is not gated — the rename commits."""
+    env = Env(tmp_path, mount_declared=True)
+    monkeypatch.setattr("os.path.ismount", lambda path: str(path) == str(env.root))
+    assert env.preview("001-Renamed.mp3").status_code == 200
+    resp = env.confirm()
+    assert resp.status_code == 200
+    assert (env.root / "artist/album/001-Renamed.mp3").read_bytes() == CONTENT
+    assert not (env.root / REL).exists()

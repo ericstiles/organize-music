@@ -22,6 +22,10 @@ DEFAULTS: dict[str, object] = {
     "skip_folders": ["Music2", "music", "OrganizesByGenre", "ipod_favs", "osx_sd_card_a_to_b"],
     # Web-server / mutation settings (Phase 1). No CLI equivalents yet.
     "library_mount": "/media/ets04uga/Extreme",
+    # True when library_mount is the mount point of a real filesystem (the
+    # gate then refuses mutations with LIBRARY_NOT_MOUNTED while it is not
+    # mounted); false for a dev layout where it is an ordinary directory.
+    "library_mount_is_mount_point": False,
     "work_dir": "/media/ets04uga/Extreme/PlaceHereToKeepFromWork/_organize_music_work",
     "purge_dir": "/media/ets04uga/Extreme/PlaceHereToKeepFromWork/purge",
     "state_dir": "~/.local/share/organize_music",
@@ -49,6 +53,7 @@ class Config:
     skip_folders: tuple[str, ...]
     # Web-server / mutation settings (Phase 1).
     library_mount: Path
+    library_mount_is_mount_point: bool
     work_dir: Path
     purge_dir: Path
     state_dir: Path
@@ -150,6 +155,9 @@ def load_config(path: Path | None, overrides: Mapping[str, object] | None = None
         folder_format=_as_str("folder_format", values["folder_format"]),
         skip_folders=_as_str_list("skip_folders", values["skip_folders"]),
         library_mount=_coerce("library_mount", values["library_mount"]),
+        library_mount_is_mount_point=_coerce_bool(
+            "library_mount_is_mount_point", values["library_mount_is_mount_point"]
+        ),
         work_dir=_coerce("work_dir", values["work_dir"]),
         purge_dir=_coerce("purge_dir", values["purge_dir"]),
         state_dir=_coerce("state_dir", values["state_dir"]),

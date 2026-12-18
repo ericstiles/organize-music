@@ -11,7 +11,6 @@ opens its own read-only connection to the database.
 from __future__ import annotations
 
 import logging
-import os
 import sqlite3
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from starlette.templating import Jinja2Templates
 
 from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
+from organize_music.mount import is_mount_point
 from organize_music.web import routes_files, routes_rename_one
 
 # library.db lives beside the rest of the state (backups, the writer lock, ...).
@@ -46,6 +46,7 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     templates_dir = Path(__file__).parent / "templates"
     app.state.db_path = config.state_dir / _DB_NAME
     app.state.library_mount = config.library_mount
+    app.state.library_mount_is_mount_point = config.library_mount_is_mount_point
     app.state.library_root = config.library
     app.state.mutations_enabled = config.mutations_enabled
     app.state.work_dir = config.work_dir
@@ -70,7 +71,7 @@ def _healthz(request: Request) -> JSONResponse:
     db_path: Path = request.app.state.db_path
     mount: Path = request.app.state.library_mount
     db = _db_ok(db_path)
-    mounted = _library_mounted(mount)
+    mounted = is_mount_point(mount)
     return JSONResponse(
         {
             "ok": db and mounted,
@@ -78,19 +79,6 @@ def _healthz(request: Request) -> JSONResponse:
             "library_mounted": mounted,
         }
     )
-
-
-def _library_mounted(mount: Path) -> bool:
-    """True when ``library_mount`` is a real mount point.
-
-    ``library_mount`` must be configured as the mount point itself (the
-    default config already does this). A subdirectory of the mount is never
-    a mount point, and so is the empty folder that remains after the drive
-    is unmounted or unplugged — so both report False, which is exactly the
-    outage monitoring needs to see. A missing path also reports False
-    (``os.path.ismount`` is False for paths that cannot be stat'ed).
-    """
-    return os.path.ismount(mount)
 
 
 def _db_ok(db_path: Path) -> bool:

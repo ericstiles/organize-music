@@ -21,7 +21,6 @@ could not verify anything.
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 from collections.abc import Callable
@@ -33,6 +32,7 @@ import uvicorn
 from organize_music.config import Config
 from organize_music.db import SchemaTooNew, WriterBusy, WriterLock, migrate, open_writer
 from organize_music.fsops.protocol import RealFs
+from organize_music.mount import is_mount_point
 from organize_music.ops.context import OpContext
 from organize_music.ops.mirror import make_mirror
 from organize_music.ops.oplog_repo import OplogRepo
@@ -66,7 +66,7 @@ def _library_root(config: Config) -> Path | None:
     """
     if config.library is None or not config.library.is_dir():
         return None
-    return config.library if os.path.ismount(config.library_mount) else None
+    return config.library if is_mount_point(config.library_mount) else None
 
 
 def _render_report(report: RecoveryReport) -> str:
