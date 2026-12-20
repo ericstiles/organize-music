@@ -26,6 +26,7 @@ to ROOT) and exits 1. Stdlib only.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
@@ -74,9 +75,29 @@ def check(root: Path) -> list[str]:
     return sorted(violations)
 
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="check_repo_rules.py",
+        description=(
+            "Check the repo guardrails: every src/**/*.py has at most "
+            f"{MAX_SRC_LINES} lines, and every *.md is named UPPERCASE_WITH_UNDERSCORES.md "
+            "(docs/reviews/ is exempt). Prints one 'path: reason' line per violation "
+            "and exits 1; prints nothing and exits 0 when clean."
+        ),
+    )
+    parser.add_argument(
+        "root",
+        nargs="?",
+        default=None,
+        help="repo root to check (default: the checkout this script lives in)",
+    )
+    return parser.parse_args(argv[1:])
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) > 1:
-        root = Path(argv[1]).resolve()
+    args = parse_args(argv)
+    if args.root is not None:
+        root = Path(args.root).resolve()
     else:
         root = Path(__file__).resolve().parent.parent
     violations = check(root)

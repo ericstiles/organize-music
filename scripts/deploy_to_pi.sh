@@ -8,6 +8,27 @@
 #   PI_HOST=user@pi-host PI_DIR=organize_music scripts/deploy_to_pi.sh
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: scripts/deploy_to_pi.sh [-h|--help]
+
+Copy this repo to the Pi (rsync --delete) and install it into a venv there.
+Touches only $PI_DIR on the Pi, never the music library. Takes no arguments;
+it is configured with environment variables (set in .envrc.local, or export them):
+
+  PI_HOST    required  SSH target, e.g. user@pi-host
+  PI_DIR     optional  install dir, relative to the Pi user's home (default: organize_music)
+  MUSIC_LIB  required  library path on the Pi, written into the Pi's ~/.bashrc aliases
+
+Example:  PI_HOST=user@pi-host MUSIC_LIB=/path/on/pi scripts/deploy_to_pi.sh
+EOF
+}
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "") ;;
+  *) echo "deploy_to_pi.sh: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+esac
+
 PI_HOST="${PI_HOST:?PI_HOST is not set — run 'direnv allow' or export it (see .envrc.local)}"
 PI_DIR="${PI_DIR:-organize_music}"   # relative to the Pi user's home
 MUSIC_LIB="${MUSIC_LIB:?MUSIC_LIB is not set — see .envrc}"

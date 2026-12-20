@@ -25,6 +25,28 @@
 # against the already-scanned library.
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: scripts/tracer_e2e.sh [-h|--help]
+
+The tracer end to end, on this machine. Builds a temp library (20 files), scans it,
+runs `organize-music serve`, renames a file over HTTP, then kills the server with
+kill -9 mid-rename, restarts it, and checks recovery and that disk and DB agree.
+A test, not a server: it exits when done and deletes its temp dir.
+Prints 'TRACER OK' and exits 0 on success, non-zero on any mismatch. Takes no arguments.
+Needs .venv (pip install -e '.[dev]') and curl.
+
+  OM_E2E_PORT  optional  local port for the temporary server (default: 47321)
+
+To browse a running server instead, use scripts/dev_server.sh.
+EOF
+}
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "") ;;
+  *) echo "tracer_e2e.sh: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+esac
+
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="${REPO_DIR}/.venv/bin/python"
 OM="${REPO_DIR}/.venv/bin/organize-music"
