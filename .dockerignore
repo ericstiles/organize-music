@@ -1,0 +1,24 @@
+# Keep the build context lean and keep per-machine state out of the
+# image: caches, local overrides, and anything the tracer steps do not
+# need (they only need src/, tests/, scripts/, pyproject.toml and
+# requirements-dev.txt).
+.git
+.venv
+venv
+logs
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+*.egg-info
+build
+dist
+.envrc.local
+.beads
+.dolt
+reports
+.DS_Store
