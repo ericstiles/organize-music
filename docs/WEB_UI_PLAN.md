@@ -60,9 +60,11 @@ New dev dep: `httpx` (TestClient). Optional dev: `playwright` for one E2E smoke 
 ### C1. Cache versus system of record
 **Decision:** a new database, `library.db`, is the system of record; the old `index.db` stays a
 cache used only by the legacy CLI commands until they are re-pointed (§12, Phase 8).
-- Forward-only migrations: numbered SQL files in `db/migrations/NNNN_name.sql`, applied in order,
-  version in `PRAGMA user_version`. Nothing ever drops a table on a version mismatch. A DB newer
-  than the code refuses to open.
+- Forward-only migrations: numbered SQL files in `db/migrations/NNNN_name.sql`, applied in order
+  by `yoyo-migrations` 9.0.0 (b8p.37), which records each in its own `_yoyo_migration` table; a
+  checksum guard refuses an edited, already-shipped migration. (The first design kept the version
+  in `PRAGMA user_version`; a DB made that way is adopted, not re-run.) Nothing ever drops a table
+  on a version mismatch. A DB newer than the code refuses to open.
 - Before any migration, the runner takes an online backup (`sqlite3.Connection.backup`) to
   `state/backups/library-v<old>-<UTC timestamp>.db`.
 - Nightly backup (systemd timer), 14 kept, plus one copy on the SSD so a dead SD card doesn't
