@@ -13,11 +13,20 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd --create-home --shell /usr/sbin/nologin omuser
+# Create the user and an omuser-owned workdir before the USER switch:
+# the non-root venv and editable install must write into the workdir,
+# and the explicit chown makes that independent of Docker's WORKDIR
+# creation rules (issue organize_music-b8p.40).
+RUN useradd --create-home --shell /usr/sbin/nologin omuser \
+    && mkdir -p /workspace/organize-music \
+    && chown omuser:omuser /workspace/organize-music
 USER omuser
 WORKDIR /workspace/organize-music
 
-COPY . .
+# --chown is required: without it the copied tree is root-owned and the
+# non-root 'pip install -e '.[dev]'' cannot update the copied
+# src/organize_music.egg-info (issue organize_music-b8p.40).
+COPY --chown=omuser:omuser . .
 
 RUN python -m venv .venv \
     && .venv/bin/pip install --no-cache-dir -e '.[dev]'

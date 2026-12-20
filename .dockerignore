@@ -15,6 +15,10 @@ __pycache__
 .coverage
 htmlcov
 *.egg-info
+# Docker's matcher only applies a bare pattern at the context root, so
+# the nested src/organize_music.egg-info on a dev host needs '**/' or
+# the build fails on the copied root-owned egg-info (b8p.40).
+**/*.egg-info
 build
 dist
 .envrc.local
