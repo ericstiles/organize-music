@@ -43,6 +43,9 @@ jobs:
       - name: Format
         run: ruff format --check .
 
+      - name: Repo rules
+        run: python scripts/check_repo_rules.py
+
       - name: Tests
         run: pytest -q --cov=organize_music --cov-report=term --cov-fail-under=80
 
