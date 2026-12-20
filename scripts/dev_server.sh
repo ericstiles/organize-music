@@ -8,6 +8,7 @@
 #
 # Usage:  scripts/dev_server.sh            (port 47400, or set OM_DEV_PORT)
 #         OM_DEV_KEEP=1 scripts/dev_server.sh   keep the temp directory after exit
+#         OM_DEV_LIBRARY=/path/to/folder scripts/dev_server.sh   serve a COPY of that folder
 set -euo pipefail
 
 usage() {
@@ -15,12 +16,15 @@ usage() {
 Usage: scripts/dev_server.sh [-h|--help]
 
 Start a RUNNING web server on a throwaway library, to look at in a browser.
-Copies 20 small silent files into a temp dir, scans them, and runs
+Copies 20 small silent files (or, if OM_DEV_LIBRARY is set, a copy of that folder)
+into a temp dir, scans them, and runs
 `organize-music serve` in the foreground with mutations enabled (on the copies only).
 Ctrl-C stops the server and deletes the temp dir. Takes no arguments.
 
   OM_DEV_PORT  optional  port to listen on, 127.0.0.1 only (default: 47400)
   OM_DEV_KEEP  optional  set to 1 to keep the temp dir after exit (default: 0)
+  OM_DEV_LIBRARY optional  folder to copy into the temp library instead of the fixtures;
+                           the original is only read, never changed or scanned in place
 
 Pages:  http://127.0.0.1:<port>/files   and   /healthz
 EOF
@@ -57,11 +61,20 @@ trap 'exit 130' INT TERM
 LIBRARY="$WORK/library"
 STATE="$WORK/state"
 mkdir -p "$LIBRARY" "$STATE" "$WORK/work" "$WORK/purge"
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  n="$(printf '%03d' "$i")"
-  cp -f "$FIXTURES/silence.mp3" "$LIBRARY/T${n}.mp3"
-  cp -f "$FIXTURES/silence.m4a" "$LIBRARY/M${n}.m4a"
-done
+if [ -n "${OM_DEV_LIBRARY:-}" ]; then
+  if [ ! -d "$OM_DEV_LIBRARY" ]; then
+    echo "dev_server: OM_DEV_LIBRARY is not a folder: $OM_DEV_LIBRARY" >&2
+    exit 1
+  fi
+  echo "dev_server: copying OM_DEV_LIBRARY into the throwaway library (originals untouched)" >&2
+  cp -R "$OM_DEV_LIBRARY/." "$LIBRARY/"
+else
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    n="$(printf '%03d' "$i")"
+    cp -f "$FIXTURES/silence.mp3" "$LIBRARY/T${n}.mp3"
+    cp -f "$FIXTURES/silence.m4a" "$LIBRARY/M${n}.m4a"
+  done
+fi
 
 cat > "$WORK/config.yaml" <<EOF
 library: $LIBRARY
