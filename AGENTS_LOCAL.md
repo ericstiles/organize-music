@@ -61,6 +61,23 @@ Hard limits.
 
 ## Guardrails from CLAUDE.md that reviewers check
 
-- Max 200 lines per Python file; split into a helper module instead.
+- Python files follow the ratcheting limit in "File limit" below (new file at most
+  200 lines, hard cap 300); split into a helper module instead.
 - Type hints on every function signature.
 - Any filesystem mutation (move, delete, rename) supports `--dry-run`.
+
+## File limit
+
+`hermes-file-limit` checks the files matched by the globs in the block below. It
+runs after the quality gate in `hermes-run` and as a check in `hermes-review`.
+
+```
+src/**/*.py
+```
+
+- A new file: at most 200 lines.
+- An existing file: at most the larger of +10% and +15 lines of its size on
+  `origin/main`.
+- Nothing goes past 300 lines. A file already over 300 may shrink, not grow.
+- The failure message names the exact maximum allowed. Split into a helper
+  module when a change would pass it.

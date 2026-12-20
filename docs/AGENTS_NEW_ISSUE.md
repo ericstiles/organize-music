@@ -54,6 +54,9 @@ List the new ids in the PR body and in your final message.
 ## Standing rules
 
 - Write it for an agent with no access to your session.
+- Name the files to change, the tests, and the exact quality-gate command (copied
+  from `AGENTS_LOCAL.md`) in the issue. An agent that has to find them spends model
+  turns exploring, and a turn costs minutes on the local model.
 - Size it to one PR in one run. If it crosses subsystems or would not fit, split
   it before filing.
 - Dependencies go in the graph, never only in prose: `--deps blocked-by:<id>` for
