@@ -18,6 +18,29 @@
 # the Pi.
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: scripts/docker_tracer.sh [-h|--help]
+
+Run the Phase 1 tracer in a Linux container. Builds the Docker image, then runs,
+stopping at the first failure:
+  1. pytest -q tests/fsops
+  2. scripts/tracer_e2e.sh
+  3. scripts/platform_checks.py  (prints the platform checks as one JSON line)
+Prints 'docker_tracer: all steps passed' on success; exit 0. Takes no arguments.
+Needs Docker running on the host. The container has no exFAT (see b8p.35 for the Pi).
+
+  OM_DOCKER_IMAGE  optional  image tag to build and run (default: organize-music-tracer:latest)
+
+No ports are published: there is no URL to browse. Use scripts/dev_server.sh for that.
+EOF
+}
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+  "") ;;
+  *) echo "docker_tracer.sh: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+esac
+
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 

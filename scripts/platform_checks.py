@@ -24,6 +24,7 @@ again.  Exit 0 when the report prints, 2 when DIR cannot be prepared.
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import errno
 import json
@@ -157,9 +158,33 @@ def default_index_path() -> str:
     return str(Path(str(DEFAULTS["index"])).expanduser())
 
 
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="platform_checks.py",
+        description=(
+            "Print one JSON object with five platform checks: kernel, renameat2 NOREPLACE "
+            "support, fsync on a directory, SQLite FTS5, and the default index path. "
+            "Exits 0 when the report prints, 2 when DIR cannot be created."
+        ),
+    )
+    parser.add_argument(
+        "dir",
+        nargs="?",
+        default=None,
+        metavar="DIR",
+        help=(
+            "directory the rename and fsync probes run in, so you can test a specific "
+            "filesystem (default: a fresh temp dir, removed afterwards). Created if missing; "
+            "only the probe files are written and they are removed again."
+        ),
+    )
+    return parser.parse_args(argv[1:])
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) > 1:
-        probe_dir = Path(argv[1])
+    args = parse_args(argv)
+    if args.dir is not None:
+        probe_dir = Path(args.dir)
         own_dir = False
         if not probe_dir.is_dir():
             try:
