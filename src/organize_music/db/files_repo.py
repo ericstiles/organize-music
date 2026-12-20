@@ -62,6 +62,7 @@ class FileRow:
     album: str | int | None
     title: str | int | None
     track_number: str | int | None
+    audio_hash: str | None
 
 
 class FilesRepo:
@@ -133,7 +134,7 @@ class FilesRepo:
 # The columns FileRow projects, in dataclass order (so a row maps positionally).
 _SELECT = (
     "SELECT file_id, path, path_key, last_path, status, kind, size, mtime_ns, "
-    "ext, row_version, artist, album, title, track_number FROM files"
+    "ext, row_version, artist, album, title, track_number, audio_hash FROM files"
 )
 
 
@@ -154,4 +155,5 @@ def _to_row(row: sqlite3.Row) -> FileRow:
         album=row["album"],
         title=row["title"],
         track_number=row["track_number"],
+        audio_hash=row["audio_hash"],
     )
