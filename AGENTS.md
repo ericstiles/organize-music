@@ -41,6 +41,10 @@ For unattended runs only.
 
 ### Main path
 
+If your prompt says `hermes-run` already did steps 1, 3 and 5 (an `OPENING` section with
+the output), skip those steps and start at step 4. If it says the opening stopped at a
+step, do the steps from there on yourself; a claim it reports is already yours.
+
 1. **Sync:** `bd dolt pull` (if this clone has no beads database,
    `bd bootstrap --non-interactive`).
 2. **Pick:** take the first item of
@@ -59,6 +63,8 @@ For unattended runs only.
    issue (blocker step, `environment`, with the git error).
 6. **Test first:** write the tests, see them fail, then write the code. Changes
    with no behavior to test (docs, config) need no new test.
+   Run only the tests for the code you changed while iterating, and run the full
+   quality gate once, at the end (step 7).
 7. **Quality gate:** run the one in `AGENTS_LOCAL.md`. It must pass. After 3
    failed fix attempts, block the issue (blocker step): `environment` if the
    failure is outside your change, otherwise `requirements`.
