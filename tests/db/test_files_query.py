@@ -5,7 +5,9 @@ ext, kind, missing field, folder prefix, q); ``query`` returns one page of
 :class:`~organize_music.db.files_repo.FileRow` ordered by the sort key with a
 deterministic ``file_id`` tiebreak, and ``count`` returns the number of
 matching rows. SQL is built only from ``SortKey`` values and bound
-parameters; ``q`` is accepted but ignored until FTS lands (P2-8).
+parameters; ``q`` is a full-text search (issue 6tj.11) applied through
+``files_fts``, with the expression built by
+:func:`organize_music.db.search.match_expr`.
 """
 
 import sqlite3
@@ -143,16 +145,15 @@ def test_folder_filter_with_percent_in_name_matches_literally(tmp_path: Path):
     b = insert_file(conn, repo, "Album 100%_Deluxe/sub/y.mp3")
     c = insert_file(conn, repo, "Album 100X_Deluxe/z.mp3")
     d = insert_file(conn, repo, "Other/100%_Deluxe/w.mp3")
-    for extra in (None, "some q text"):
-        fq = FileQuery(folder="Album 100%_Deluxe", q=extra)
-        page = query(conn, fq, 0, 10)
-        # The prefix is a case-insensitive match on path_key, and the '%'
-        # and '_' in the folder match literally (they are not wildcards).
-        assert set(ids(page)) == {a, b}
-        assert count(conn, fq) == 2
-        # The non-matching files stay out: neither is a prefix match.
-        assert c not in ids(page)
-        assert d not in ids(page)
+    fq = FileQuery(folder="Album 100%_Deluxe")
+    page = query(conn, fq, 0, 10)
+    # The prefix is a case-insensitive match on path_key, and the '%'
+    # and '_' in the folder match literally (they are not wildcards).
+    assert set(ids(page)) == {a, b}
+    assert count(conn, fq) == 2
+    # The non-matching files stay out: neither is a prefix match.
+    assert c not in ids(page)
+    assert d not in ids(page)
 
 
 def test_missing_field_artist_returns_rows_with_artist_src_missing(tmp_path: Path):
@@ -250,15 +251,19 @@ def test_unknown_kind_matches_nothing(tmp_path: Path):
     assert count(conn, FileQuery(kind="bogus")) == 0
 
 
-def test_q_accepted_but_ignored(tmp_path: Path):
+def test_q_is_a_full_text_search(tmp_path: Path):
     conn = migrated(tmp_path)
     repo = FilesRepo(conn)
-    insert_file(conn, repo, "a.mp3")
+    a = insert_file(conn, repo, "a.mp3", artist="Carbon Leaf", artist_src="tag")
     insert_file(conn, repo, "b.mp3")
+    with_q = FileQuery(q="carbon")
     no_q = FileQuery()
-    with_q = FileQuery(q="phrase that matches nothing")
-    assert ids(query(conn, with_q, 0, 10)) == ids(query(conn, no_q, 0, 10))
-    assert count(conn, with_q) == count(conn, no_q) == 2
+    # q now filters: only the row whose indexed text contains the token.
+    assert set(ids(query(conn, with_q, 0, 10))) == {a}
+    assert count(conn, with_q) == 1
+    assert count(conn, no_q) == 2
+    # Empty q applies no filter at all.
+    assert count(conn, FileQuery(q="")) == 2
 
 
 def test_pagination_pages_are_consistent(tmp_path: Path):
