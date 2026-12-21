@@ -15,6 +15,7 @@ from organize_music.cli_commands import (
 )
 from organize_music.cli_serve import run_recover, run_serve
 from organize_music.config import Config, ConfigError, load_config
+from organize_music.db.backup import run_backup
 from organize_music.scanner import LibraryNotFoundError
 
 EXIT_USAGE = 2
@@ -89,6 +90,20 @@ def _parser() -> argparse.ArgumentParser:
     rec = sub.add_parser("recover", help="recover interrupted operations and exit")
     rec.add_argument("--config", type=Path, default=None, help="YAML config file")
     rec.set_defaults(run=lambda a, c: run_recover(c))
+
+    db = sub.add_parser("db", help="library.db maintenance")
+    db_sub = db.add_subparsers(dest="db_command", required=True)
+    bkp = db_sub.add_parser(
+        "backup", help="online backup of library.db; no writer lock, safe while the server runs"
+    )
+    bkp.add_argument("--config", type=Path, default=None, help="YAML config file")
+    bkp.add_argument(
+        "--also",
+        type=Path,
+        default=None,
+        help="also write a second backup to this directory (e.g. an SSD work_dir/db_backups)",
+    )
+    bkp.set_defaults(run=lambda a, c: run_backup(c, a.also))
     return parser
 
 

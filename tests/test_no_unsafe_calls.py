@@ -59,6 +59,12 @@ _ALLOWED: tuple[tuple[str, str, str, str], ...] = (
         '.replace("|"',
         "escape a pipe in a Markdown table cell: str.replace, not a filesystem op",
     ),
+    (
+        "db/backup.py",
+        "Path.unlink()",
+        "path.unlink()",
+        "DB backups are not library files: prune old library-*.db in the managed dir",
+    ),
 )
 
 # The sanctioned os.replace for report paths lives in fsops/ (excluded from the
