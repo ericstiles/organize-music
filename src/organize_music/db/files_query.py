@@ -6,8 +6,9 @@ one page of :class:`~organize_music.db.files_repo.FileRow` ordered by a
 :class:`SortKey` with a deterministic ``file_id`` tiebreak, and ``count``
 returns the number of rows matching the same filter. SQL is built only from
 ``SortKey`` values and bound parameters; user-supplied values never appear in
-the SQL text. ``q`` is accepted but ignored until FTS search lands (P2-8),
-and there is no caching here: the 30 s count cache lives in the route (P2-11).
+the SQL text. ``q`` is a full-text search (issue 6tj.11) applied through
+``files_fts``. There is no caching here: the 30 s count cache lives in the
+route (P2-11).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from organize_music.db.files_repo import FileRow
+from organize_music.db.search import match_expr
 from organize_music.paths import path_key
 
 # The page-size cap from PLAN §9.2 (``size`` <= 200); ``limit`` is clamped to it.
@@ -57,7 +59,9 @@ class FileQuery:
 
     ``status`` and ``missing_field`` are validated against fixed sets at
     construction; ``kind`` is a bound parameter (an unknown kind simply
-    matches nothing). ``q`` is accepted but ignored until FTS lands (P2-8).
+    matches nothing). ``q`` is a full-text search (whitespace-separated
+    tokens, implicit AND) on path, artist, album or title; empty text
+    applies no filter.
     """
 
     sort: SortKey = SortKey.PATH
@@ -105,7 +109,13 @@ def _order_by(fq: FileQuery) -> str:
 
 
 def _where(fq: FileQuery) -> tuple[str, list[object]]:
-    """The WHERE clause and its bound parameters for ``fq`` (``q`` is ignored)."""
+    """The WHERE clause and its bound parameters for ``fq``.
+
+    ``q`` adds the FTS filter: ``file_id IN (SELECT rowid FROM files_fts
+    WHERE files_fts MATCH ?)`` with the quoted-phrase expression from
+    :func:`~organize_music.db.search.match_expr` as the bound parameter; an
+    empty ``q`` yields no expression and applies no filter.
+    """
     clauses = ["kind = ?"]
     params: list[object] = [fq.kind]
     if fq.status is not None:
@@ -119,6 +129,11 @@ def _where(fq: FileQuery) -> tuple[str, list[object]]:
     if fq.folder is not None:
         clauses.append("path_key LIKE ? ESCAPE '\\'")
         params.append(_folder_pattern(fq.folder))
+    if fq.q is not None:
+        expr = match_expr(fq.q)
+        if expr is not None:
+            clauses.append("file_id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)")
+            params.append(expr)
     return " WHERE " + " AND ".join(clauses), params
 
 
