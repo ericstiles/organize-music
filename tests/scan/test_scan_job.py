@@ -8,6 +8,7 @@ or honours a cancel request. The tests drive it through the single job worker
 (and, for the pause case, a hand-built :class:`JobContext`).
 """
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -218,3 +219,41 @@ def test_scan_yields_to_queued_batch_and_resumes(tmp_path: Path) -> None:
     assert second.state == "succeeded"
     assert FilesRepo(conn).count() == 3  # resumed without duplicate rows
     conn.close()
+
+
+def test_scan_case_variants_stable_and_surfaced(tmp_path: Path) -> None:
+    # Two files that casefold to one path_key: exactly one row with stable
+    # data (status present) across two scans, and the unindexable twin
+    # surfaced in each job result instead of corrupting the row.
+    root = tmp_path / "Music"
+    z = root / "z_dup"
+    z.mkdir(parents=True)
+    (z / "A.mp3").write_bytes(b"A" * 100)
+    (z / "a.mp3").write_bytes(b"B" * 250)
+    db_path = tmp_path / "library.db"
+    setup_db(db_path, tmp_path)
+    config = make_config(tmp_path, root)
+
+    scan_id = scan_once(db_path, config)
+    conn = open_conn(db_path)
+    job = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (scan_id,)).fetchone()
+    conn.close()
+    assert job["state"] == "succeeded"
+    rows = read_files(db_path)
+    assert len(rows) == 1
+    assert rows[0]["path"] == "z_dup/A.mp3"
+    assert rows[0]["size"] == 100
+    assert rows[0]["status"] == "present"
+    assert json.loads(job["result_json"])["unindexed"] == [
+        {"path": "z_dup/a.mp3", "reason": "path_key taken"}
+    ]
+
+    # Second scan: the row keeps its own file's data (no flip-flop), its
+    # version is untouched (unchanged), and the twin is still surfaced.
+    scan_once(db_path, config)
+    rows = read_files(db_path)
+    assert len(rows) == 1
+    assert rows[0]["path"] == "z_dup/A.mp3"
+    assert rows[0]["size"] == 100
+    assert rows[0]["status"] == "present"
+    assert rows[0]["row_version"] == 1
