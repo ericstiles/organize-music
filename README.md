@@ -28,6 +28,29 @@ Full, copy-pasteable examples with real output — deploy, the `meta`/`hash`/`du
 commands, and local development on the Mac — live in
 [docs/EXAMPLES.md](docs/EXAMPLES.md).
 
+## Try the web UI locally
+
+`scripts/start_dev_server.sh` starts a running web server on a throwaway library (20 small
+silent fixture files, or a copy of a folder you point it at) and opens it in Google Chrome. It
+never touches a real library. Needs the repo's `.venv` (`.venv/bin/pip install -e '.[dev]'`).
+
+```bash
+scripts/start_dev_server.sh                  # log in with the password "password"
+scripts/start_dev_server.sh -p 'my secret'   # or choose the password (--password also works)
+```
+
+- **Default password:** without `-p`/`--password` the login password is `password`, and the
+  script prints a warning. That default is public knowledge: use it only on this throwaway
+  server, which listens on `127.0.0.1` only. Pass `-p` for anything else.
+- **Stop:** Ctrl-C stops the server and deletes the temp directory.
+- **Options (environment):** `OM_DEV_PORT` (default `47400`), `OM_DEV_KEEP=1` keeps the temp
+  directory after exit, `OM_DEV_LIBRARY=/path/to/folder` serves a *copy* of that folder.
+- **Pages:** `/files` (redirects to `/login`) and `/healthz`.
+- Chrome opens automatically on macOS only; elsewhere the script prints the URL.
+
+For your own library, set a password with `organize-music set-password --config <config>`
+and run `organize-music serve --config <config>`.
+
 ## Layout
 
 ```
