@@ -43,9 +43,9 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     worker (WEB_UI_PLAN.md §6.4 "One writer") also starts with the app: one
     daemon thread owns the only write connection and claims queued jobs,
     and stops on shutdown; no job handlers are registered yet (scan, hash
-    and batch arrive in later phases). The AppError handler answers every
-    application error with its PLAN §8 status and the JSON envelope
-    (organize_music-6tj.20).
+    and batch arrive in later phases). Every application error is answered
+    with its PLAN §8 status and the JSON envelope, or the error page when
+    the client prefers HTML (organize_music-6tj.20, organize_music-6tj.22).
     """
     worker = JobWorker(db_path=config.state_dir / _DB_NAME, handlers={}, clock=utcnow)
     app = FastAPI(title="organize-music", lifespan=app_lifespan(worker))
