@@ -38,7 +38,10 @@ def mounted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def client(tmp_path: Path) -> TestClient:
     """A TestClient over a state_dir at ``tmp_path`` (library.db optional)."""
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
-    return TestClient(create_app(load_config(None, overrides=overrides)))
+    return TestClient(
+        create_app(load_config(None, overrides=overrides)),
+        base_url="http://127.0.0.1:8765",
+    )
 
 
 def migrated_db(tmp_path: Path) -> Path:
@@ -97,7 +100,7 @@ def _client(tmp_path: Path, mount: Path) -> TestClient:
     """A TestClient over an empty state_dir with the given ``library_mount``."""
     overrides = {"state_dir": tmp_path, "library_mount": mount}
     app = create_app(load_config(None, overrides=overrides))
-    return TestClient(app)
+    return TestClient(app, base_url="http://127.0.0.1:8765")
 
 
 def test_healthz_plain_dir_is_not_mounted(tmp_path: Path) -> None:

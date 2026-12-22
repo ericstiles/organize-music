@@ -124,7 +124,7 @@ class Env:
             self.wconn.execute("SELECT 1 FROM files LIMIT 1").fetchone()
         save_password(self.state, TEST_PASSWORD)
         self.app = create_app(load_config(None, overrides=overrides), writer_lock=self.lock)
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, base_url="http://127.0.0.1:8765")
         # Every route requires a session (organize_music-6tj.12).
         self.client.post("/login", data={"password": TEST_PASSWORD})
 
@@ -568,7 +568,7 @@ def test_two_inprocess_confirms_concurrent_both_commit(tmp_path: Path) -> None:
         dconn.close()
         first, second = [int(r["batch_id"]) for r in rows]
         # Two clients on two threads: the confirms are in flight at once.
-        client2 = TestClient(env.app)
+        client2 = TestClient(env.app, base_url="http://127.0.0.1:8765")
         client2.post("/login", data={"password": TEST_PASSWORD})
         with ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(env.client.post, f"/batches/{first}/confirm")

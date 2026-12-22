@@ -68,6 +68,13 @@ bind_host: 127.0.0.1
 # Port the web server listens on (1-65535).
 bind_port: 8765
 
+# Extra Host-header names the web UI accepts, in addition to bind_host and
+# localhost/127.0.0.1 (PLAN §9.4 Host-header allowlist against DNS rebinding).
+# Set the Pi's LAN hostname or a reverse-proxy name here so its requests are
+# not rejected with 400. Empty by default.
+# extra_hosts:
+#   - music.example.lan
+
 # With this off the preview works but confirm returns 403 MUTATIONS_DISABLED, so
 # the tool can never move or edit a file until the owner turns it on.
 mutations_enabled: false

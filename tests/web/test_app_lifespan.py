@@ -53,7 +53,7 @@ def test_app_starts_and_stops_worker(tmp_path: Path) -> None:
     app = create_app(load_config(None, overrides=overrides))
     worker = app.state.job_worker
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         # Entering the context ran the startup side of the lifespan.
         assert _worker_running(worker)
         resp = client.get("/healthz")
@@ -69,7 +69,7 @@ def test_app_boot_without_database_still_serves(tmp_path: Path) -> None:
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
     app = create_app(load_config(None, overrides=overrides))
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         resp = client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json()["db"] is False

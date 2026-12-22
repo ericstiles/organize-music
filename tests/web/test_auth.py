@@ -60,7 +60,10 @@ def client(tmp_path: Path, *, password: str | None = PASSWORD) -> TestClient:
     if password is not None:
         save_password(tmp_path, password)
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
-    return TestClient(create_app(load_config(None, overrides=overrides)))
+    return TestClient(
+        create_app(load_config(None, overrides=overrides)),
+        base_url="http://127.0.0.1:8765",
+    )
 
 
 def login(c: TestClient, password: str, **kwargs: object) -> TestClient.Response:
