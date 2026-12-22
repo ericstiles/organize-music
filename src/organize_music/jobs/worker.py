@@ -5,7 +5,8 @@ writer"): this daemon thread owns the single write connection, claims
 queued jobs (batch first), runs the registered handler, and records the
 outcome. Long jobs yield to batches: a handler that sees a queued batch
 returns ``JobResult(state="paused")`` and is requeued behind it. A handler
-exception fails the job with ``INTERNAL``; the worker keeps running.
+exception fails the job (rolled back to its last checkpoint; ``IO_ERROR``
+for an ``OSError``, else ``INTERNAL``); the worker keeps running.
 """
 
 import logging
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from organize_music.db.jobs_repo import Job, JobsRepo
+from organize_music.jobs.fail import fail_job
 
 __all__ = ["Handler", "JobContext", "JobResult", "JobWorker"]
 
@@ -164,7 +166,7 @@ class JobWorker:
             outcome = handler(JobContext(job, conn, repo))
         except Exception as exc:  # must not stop the worker (PLAN §6.4)
             _LOG.exception("job %d (%s) handler raised", job.job_id, job.kind)
-            repo.finish(job.job_id, "failed", error=("INTERNAL", f"{type(exc).__name__}: {exc}"))
+            fail_job(conn, repo, job, exc)  # rollback to the last checkpoint, map, finish
             return
         self._apply_outcome(repo, job, outcome)
 
