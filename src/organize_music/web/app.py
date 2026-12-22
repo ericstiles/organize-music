@@ -21,6 +21,7 @@ from starlette.templating import Jinja2Templates
 
 from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
+from organize_music.jobs import JobWorker, app_lifespan, utcnow
 from organize_music.mount import is_mount_point
 from organize_music.web import routes_files, routes_rename_one
 
@@ -37,11 +38,14 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     standalone app). When not None, mutation handlers write without
     re-acquiring the lock: a second in-process acquisition of an
     ``fcntl.flock`` is always denied (it is per open file description), so
-    the per-request write connection simply writes directly. This is the
-    tracer's stand-in for the plan's job-worker ownership (WEB_UI_PLAN.md
-    §6.4 "One writer"), which the later batch runner (dnl.10) replaces.
+    the per-request write connection simply writes directly. The single job
+    worker (WEB_UI_PLAN.md §6.4 "One writer") also starts with the app: one
+    daemon thread owns the only write connection and claims queued jobs,
+    and stops on shutdown; no handlers are registered yet (scan, hash and
+    batch arrive in later phases).
     """
-    app = FastAPI(title="organize-music")
+    worker = JobWorker(db_path=config.state_dir / _DB_NAME, handlers={}, clock=utcnow)
+    app = FastAPI(title="organize-music", lifespan=app_lifespan(worker))
     static_dir = Path(__file__).parent / "static"
     templates_dir = Path(__file__).parent / "templates"
     app.state.db_path = config.state_dir / _DB_NAME
@@ -58,6 +62,7 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.include_router(routes_rename_one.router)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
     app.add_api_route("/healthz", _healthz, methods=["GET"])
+    app.state.job_worker = worker  # for the jobs routes to come (P2-4, P2-8)
     return app
 
 
