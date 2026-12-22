@@ -118,12 +118,24 @@ def load_password_record(state_dir: Path) -> dict[str, Any] | None:
 def ensure_secret_key(state_dir: Path) -> str:
     """The session signing secret: 32 random bytes, base64, in ``secret.key``.
 
-    The file is created mode 0600 when absent; an existing key is returned
-    as-is and never rotated (rotating would invalidate every live session).
+    The file is created mode 0600 when absent; a valid existing key is
+    returned as-is and never rotated (rotating would invalidate every live
+    session). A crash between the ``open`` and the write finishing can leave
+    the file zero-byte or truncated, so an existing key is validated (base64,
+    exactly 32 bytes) and regenerated when it decodes to anything else: an
+    empty key is a valid, forgeable HMAC key, and Starlette's
+    ``SessionMiddleware`` would happily sign session cookies with it.
     """
     path = state_dir / _SECRET_FILE
-    if not path.is_file():
-        state_dir.mkdir(parents=True, exist_ok=True)
-        secret = base64.b64encode(secrets.token_bytes(_SECRET_BYTES)).decode("ascii")
-        _write_private(path, secret + "\n")
-    return path.read_text(encoding="utf-8").strip()
+    if path.is_file():
+        key = path.read_text(encoding="utf-8").strip()
+        try:
+            decoded = base64.b64decode(key, validate=True)
+        except binascii.Error:
+            decoded = b""
+        if len(decoded) == _SECRET_BYTES:
+            return key
+    state_dir.mkdir(parents=True, exist_ok=True)
+    secret = base64.b64encode(secrets.token_bytes(_SECRET_BYTES)).decode("ascii")
+    _write_private(path, secret + "\n")
+    return secret

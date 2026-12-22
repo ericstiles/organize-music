@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import base64
 import json
+import secrets
 import sqlite3
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from itsdangerous import TimestampSigner
 
 from organize_music.config import load_config
 from organize_music.db import migrate
@@ -122,12 +124,77 @@ def test_ensure_secret_key_creates_0600_with_32_bytes_and_is_stable(tmp_path: Pa
     assert ensure_secret_key(tmp_path) == secret
 
 
+def test_ensure_secret_key_regenerates_zero_byte_file(tmp_path: Path) -> None:
+    # A crash between the open(O_CREAT) and the write finishing leaves a
+    # zero-byte secret.key; it must be regenerated, not kept (an empty key
+    # makes the session cookie forgeable, docs/reviews/organize_music-6tj.13.md).
+    (tmp_path / "secret.key").write_text("", encoding="utf-8")
+    secret = ensure_secret_key(tmp_path)
+    key = tmp_path / "secret.key"
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert len(secret) == 44
+    assert len(base64.b64decode(secret, validate=True)) == 32
+    # The regenerated key is then stable across later restarts.
+    assert ensure_secret_key(tmp_path) == secret
+
+
+def test_ensure_secret_key_regenerates_truncated_key(tmp_path: Path) -> None:
+    full = ensure_secret_key(tmp_path)
+    (tmp_path / "secret.key").write_text(full[:16] + "\n", encoding="utf-8")
+    secret = ensure_secret_key(tmp_path)
+    assert secret != full[:16]
+    assert len(base64.b64decode(secret, validate=True)) == 32
+
+
+def test_ensure_secret_key_regenerates_undecodable_key(tmp_path: Path) -> None:
+    (tmp_path / "secret.key").write_text("!!", encoding="utf-8")
+    secret = ensure_secret_key(tmp_path)
+    assert secret != "!!"
+    assert len(base64.b64decode(secret, validate=True)) == 32
+
+
+def test_ensure_secret_key_regenerates_wrong_length_key(tmp_path: Path) -> None:
+    # Valid base64 with the wrong byte count (31 or 33) is regenerated too.
+    for length in (31, 33):
+        (tmp_path / "secret.key").write_text(
+            base64.b64encode(secrets.token_bytes(length)).decode("ascii") + "\n",
+            encoding="utf-8",
+        )
+        secret = ensure_secret_key(tmp_path)
+        assert len(base64.b64decode(secret, validate=True)) == 32
+
+
 def test_create_app_creates_secret_key_0600(tmp_path: Path) -> None:
     assert client(tmp_path) is not None
     key = tmp_path / "secret.key"
     assert key.is_file()
     assert key.stat().st_mode & 0o777 == 0o600
     assert len(base64.b64decode(key.read_text(encoding="utf-8").strip())) == 32
+
+
+def test_zero_byte_secret_key_rejects_forged_empty_key_cookie(tmp_path: Path) -> None:
+    migrated_db(tmp_path)
+    # Simulate a crash during the first write: a zero-byte secret.key.
+    (tmp_path / "secret.key").write_text("", encoding="utf-8")
+    c = client(tmp_path)
+    # The app must boot with a fresh 32-byte key, not the empty string.
+    stored = (tmp_path / "secret.key").read_text(encoding="utf-8").strip()
+    assert len(base64.b64decode(stored, validate=True)) == 32
+    # A session cookie forged with the empty key -- exactly what Starlette's
+    # SessionMiddleware signs with (itsdangerous.TimestampSigner(str(key))) --
+    # must be rejected: GET /files answers 401, not 200.
+    forged = (
+        TimestampSigner("")
+        .sign(base64.b64encode(json.dumps({"authed": True}).encode("ascii")))
+        .decode("ascii")
+    )
+    resp = c.get(
+        "/files",
+        headers={"Accept": "application/json", "Cookie": "session=" + forged},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "UNAUTHENTICATED"
 
 
 # -- the route guard ----------------------------------------------------------
