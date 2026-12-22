@@ -82,9 +82,11 @@ def diff(
     present/changed row whose key is absent on disk is ``missing``; a ``missing``
     row whose key reappears with the same size is ``returned`` (a different size
     is ``changed``). An unmatched disk entry matching exactly one missing-or-
-    vanishing row by size is ``moved_externally``; with more than one candidate,
-    the audio hash (via ``hashes_for``) must single out exactly one. Otherwise
-    the entry is ``discovered``. No row or entry takes more than one action.
+    vanishing row of the same kind by size is ``moved_externally`` (an external
+    move keeps the file name, hence the kind, so a cross-kind match is never
+    one); with more than one candidate, the audio hash (via ``hashes_for``) must
+    single out exactly one. Otherwise the entry is ``discovered``. No row or
+    entry takes more than one action.
     """
     rows_by_key: dict[str, FileRow] = {}
     for row in rows:
@@ -119,10 +121,16 @@ def diff(
         key=lambda e: e.path,
     )
 
-    # Pass 2: match unmatched entries to candidates by size, then by hash.
+    # Pass 2: match unmatched entries to candidates by size and kind, then by
+    # hash. A file moved externally keeps its name, hence its kind, so the
+    # size-only match never crosses kinds.
     used: set[int] = set()
     for entry in unmatched:
-        by_size = [r for r in candidates if r.size == entry.size and r.file_id not in used]
+        by_size = [
+            r
+            for r in candidates
+            if r.size == entry.size and r.kind == entry.kind and r.file_id not in used
+        ]
         if len(by_size) == 1:
             actions.append(Action("moved_externally", by_size[0].file_id, entry))
             used.add(by_size[0].file_id)
