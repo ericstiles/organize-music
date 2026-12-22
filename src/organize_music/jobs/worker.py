@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from organize_music.db.connection import open_writer
 from organize_music.db.jobs_repo import Job, JobsRepo
 from organize_music.jobs.fail import fail_job
 
@@ -117,7 +118,7 @@ class JobWorker:
                 raise _WorkerUnavailable(f"database file missing: {self._db_path}")
             # check_same_thread=False: tests run run_once from the main thread;
             # at most one thread runs jobs at a time, so access is serialised.
-            conn = _open_writer(self._db_path, check_same_thread=False)
+            conn = open_writer(self._db_path, check_same_thread=False)
             repo = JobsRepo(conn, self._clock)
             has_jobs = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
@@ -185,14 +186,3 @@ class JobWorker:
             )
             return
         repo.finish(job.job_id, outcome.state, result=outcome.result, error=outcome.error)
-
-
-def _open_writer(path: Path, check_same_thread: bool) -> sqlite3.Connection:
-    """library.db for writing: the open_writer pragmas (WAL, FULL, FKs on);
-    the worker passes ``check_same_thread=False`` (see ``_ensure_repo``)."""
-    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=FULL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
