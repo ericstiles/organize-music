@@ -12,6 +12,7 @@ terminates it and expects a clean exit within 10 s.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -70,6 +71,23 @@ def _get_healthz(url: str) -> tuple[int | None, dict[str, object] | None]:
         return None, None
 
 
+def _subprocess_env() -> dict[str, str]:
+    """Environment for the server subprocess: this repo's ``src`` first on
+    ``PYTHONPATH``.
+
+    Without this, ``sys.executable -m organize_music`` resolves the package
+    from whatever the interpreter's editable install points at -- in a
+    separate worktree that is the main checkout, which still carries the
+    pre-s80 lifespan bug, and the server dies before answering anything
+    (organize_music-74w). Prepended to any inherited ``PYTHONPATH``.
+    """
+    src_dir = Path(__file__).resolve().parents[1] / "src"
+    env = os.environ.copy()
+    inherited = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{inherited}" if inherited else str(src_dir)
+    return env
+
+
 def test_serve_answers_healthz(tmp_path: Path) -> None:
     port = _free_port()
     config, state, library = _write_config(tmp_path, port)
@@ -78,6 +96,7 @@ def test_serve_answers_healthz(tmp_path: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=_subprocess_env(),
     )
     url = f"http://127.0.0.1:{port}/healthz"
     status: int | None
