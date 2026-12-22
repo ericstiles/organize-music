@@ -164,6 +164,26 @@ def test_moved_externally_vanishing_row() -> None:
     assert diff(disk, rows) == [Action("moved_externally", 1, disk[0])]
 
 
+def test_cross_kind_single_candidate_is_discovered() -> None:
+    # A file moved externally keeps its name, hence its extension and kind, so
+    # a size-only single-candidate match must never cross kinds
+    # (organize_music-thv): the entry is discovered and the row missing.
+    disk = [make_entry("new/cover.jpg", size=100, kind="art")]
+    rows = [make_row(1, "old/a.mp3", status="present", size=100, kind="audio")]
+    actions = diff(disk, rows)
+    assert sig(actions) == [("discovered", None), ("missing", 1)]
+    discovered = [a for a in actions if a.kind == "discovered"][0]
+    assert discovered.entry == disk[0]
+
+    # Reverse: an audio entry against a single vanished art row.
+    disk = [make_entry("new/a.mp3", size=100, kind="audio")]
+    rows = [make_row(1, "old/cover.jpg", status="present", size=100, kind="art")]
+    actions = diff(disk, rows)
+    assert sig(actions) == [("discovered", None), ("missing", 1)]
+    discovered = [a for a in actions if a.kind == "discovered"][0]
+    assert discovered.entry == disk[0]
+
+
 def test_two_same_size_candidates_without_hashes_is_discovered() -> None:
     disk = [make_entry("new/place.mp3", size=100)]
     rows = [
