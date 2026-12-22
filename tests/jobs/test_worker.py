@@ -16,8 +16,10 @@ import pytest
 
 from organize_music.db import migrate
 from organize_music.db.connection import open_writer
+from organize_music.db.files_repo import FilesRepo
 from organize_music.db.jobs_repo import JobsRepo
 from organize_music.jobs import JobContext, JobResult, JobWorker
+from organize_music.models import FileRecord
 
 NOW = "2026-01-01T00:00:00Z"
 
@@ -197,3 +199,84 @@ def test_start_twice_raises(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError):
         worker.start()
     worker.stop()
+
+
+def test_failed_handler_partial_work_rolls_back(tmp_path: Path) -> None:
+    """A handler that writes a ``files`` row then raises leaves no durable row.
+
+    ``finish`` commits, so without a rollback the job row commit would also
+    commit the handler's uncommitted partial work (PLAN §6.5). A second
+    connection must see no row after the failed run.
+    """
+
+    def bad_handler(ctx: JobContext) -> JobResult:
+        FilesRepo(ctx.conn).insert_scanned(
+            FileRecord(path=Path("album/01 Song.mp3"), size=100, mtime_ns=1, ext="mp3"),
+            "audio",
+            NOW,
+        )
+        raise RuntimeError("boom")  # partial work left uncommitted on ctx.conn
+
+    worker, conn = make_worker(tmp_path, {"scan": bad_handler})
+    repo = JobsRepo(conn, Clock())
+    jid = repo.enqueue("scan")
+    assert worker.run_once() is True
+    job = repo.get(jid)
+    assert job is not None and job.state == "failed"
+    assert FilesRepo(conn).count() == 0  # the partial work was rolled back
+
+
+def test_handler_oserror_reports_io_error(tmp_path: Path) -> None:
+    """An ``OSError`` from a handler is reported as ``IO_ERROR`` (PLAN §8)."""
+
+    def bad_handler(ctx: JobContext) -> JobResult:
+        raise FileNotFoundError("[Errno 2] No such file or directory: 'x'")
+
+    worker, conn = make_worker(tmp_path, {"scan": bad_handler})
+    repo = JobsRepo(conn, Clock())
+    jid = repo.enqueue("scan")
+    assert worker.run_once() is True
+    job = repo.get(jid)
+    assert job is not None and job.state == "failed"
+    assert job.error_code == "IO_ERROR"
+    assert job.error_detail is not None and "FileNotFoundError" in job.error_detail
+
+
+def test_handler_generic_exception_reports_internal(tmp_path: Path) -> None:
+    """A non-``OSError`` (a programming error) stays ``INTERNAL``."""
+
+    def bad_handler(ctx: JobContext) -> JobResult:
+        raise KeyError("missing")
+
+    worker, conn = make_worker(tmp_path, {"scan": bad_handler})
+    repo = JobsRepo(conn, Clock())
+    jid = repo.enqueue("scan")
+    assert worker.run_once() is True
+    job = repo.get(jid)
+    assert job is not None and job.state == "failed"
+    assert job.error_code == "INTERNAL"
+    assert job.error_detail is not None and "KeyError" in job.error_detail
+
+
+def test_paused_handler_still_checkpoints(tmp_path: Path) -> None:
+    """A handler that commits then pauses keeps its checkpointed work.
+
+    Guards the failure-time rollback against leaking into the pause path:
+    ``paused`` goes through ``_apply_outcome``, not the except block.
+    """
+
+    def handler(ctx: JobContext) -> JobResult:
+        FilesRepo(ctx.conn).insert_scanned(
+            FileRecord(path=Path("album/02 Song.mp3"), size=200, mtime_ns=2, ext="mp3"),
+            "audio",
+            NOW,
+        )
+        ctx.conn.commit()  # checkpoint: the scan commits its progress
+        return JobResult(state="paused")
+
+    worker, conn = make_worker(tmp_path, {"scan": handler})
+    repo = JobsRepo(conn, Clock())
+    jid = repo.enqueue("scan")
+    assert worker.run_once() is True
+    assert repo.get(jid).state == "queued"  # paused, then requeued
+    assert FilesRepo(conn).count() == 1  # the checkpointed row stays visible
