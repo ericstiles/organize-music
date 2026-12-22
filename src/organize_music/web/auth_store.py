@@ -82,11 +82,15 @@ def verify_password(password: str, record: dict[str, Any]) -> bool:
         salt = base64.b64decode(record["salt"], validate=True)
         expected = base64.b64decode(record["hash"], validate=True)
         n, r, p = int(record["n"]), int(record["r"]), int(record["p"])
+        # The parameters are attacker-influenced data: an impossible value
+        # (negative n/r/p, a non-power-of-two n) makes ``hashlib.scrypt``
+        # raise ``ValueError``/``TypeError``. Catch it so a corrupt record
+        # verifies False instead of taking the server down.
+        candidate = hashlib.scrypt(
+            password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(expected)
+        )
     except (KeyError, TypeError, ValueError, binascii.Error):
         return False
-    candidate = hashlib.scrypt(
-        password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(expected)
-    )
     return hmac.compare_digest(candidate, expected)
 
 

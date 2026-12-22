@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, Form, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -85,16 +85,32 @@ class LoginRateLimiter:
         return [t for t in self._failures.get(ip, ()) if t > cutoff]
 
 
-def require_login(request: Request) -> Response | None:
-    """Route guard: pass an authenticated session, else 401 or a redirect.
+class _LoginRequired(Exception):
+    """An unauthenticated request: raised by ``require_login`` (a dependency
+    must *raise* to stop the route -- a returned Response is only a value here
+    -- then answered by :func:`_login_required`); the PLAN §8 ``_ErrorMiddleware``
+    passes it through untouched, so it is never a 500.
+    """
 
-    A session carrying ``authed`` passes. Otherwise a client that prefers
-    ``application/json`` (PLAN §8 ``wants_json``) gets 401 with the
-    envelope; any other client is redirected (303) to ``/login``.
+    def __init__(self, wants_json: bool) -> None:
+        super().__init__("log in first")
+        self.wants_json = wants_json
+
+
+def require_login(request: Request) -> None:
+    """Pass an authenticated session, else raise ``_LoginRequired``.
+
+    ``authed`` passes; otherwise the exception carries the client's format
+    preference so :func:`_login_required` answers 401 (JSON) or 303 (browser).
     """
     if request.session.get("authed"):
-        return None
-    if wants_json(request.headers.get("accept")):
+        return
+    raise _LoginRequired(wants_json(request.headers.get("accept")))
+
+
+def _login_required(request: Request, exc: _LoginRequired) -> Response:
+    """Answer :class:`_LoginRequired`: a 401 envelope, or a redirect to /login."""
+    if exc.wants_json:
         error = {"code": "UNAUTHENTICATED", "message": "log in first"}
         return JSONResponse({"ok": False, "data": None, "error": error}, status_code=401)
     return RedirectResponse(url="/login", status_code=303)
@@ -152,7 +168,7 @@ def _rate_limited(request: Request, wants_html: bool) -> Response:
     return JSONResponse({"ok": False, "data": None, "error": error}, status_code=429)
 
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(require_login)])
 def logout(request: Request) -> Response:
     """Clear the session; a browser lands on ``/login``, a JSON client 200."""
     request.session.clear()
@@ -176,5 +192,8 @@ def install(app: FastAPI, config: Config) -> None:
         same_site="strict",
         https_only=False,
     )
+    # require_login raises (a returned Response is only a value, so it would not
+    # stop the route); answer it here: 401 for JSON, a 303 redirect for a browser.
+    app.add_exception_handler(_LoginRequired, _login_required)
     app.state.login_limiter = LoginRateLimiter()
     app.include_router(router)
