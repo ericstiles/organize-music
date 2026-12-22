@@ -10,6 +10,7 @@
 # Usage:  scripts/start_dev_server.sh                    login password is "password" (dev only)
 #         scripts/start_dev_server.sh -p 'my secret'     choose the login password
 #         OM_DEV_PORT=47500 scripts/start_dev_server.sh  other port (default 47400)
+#         scripts/start_dev_server.sh --reload           restart the server when src/ files change
 #         OM_DEV_KEEP=1 scripts/start_dev_server.sh      keep the temp directory after exit
 #         OM_DEV_LIBRARY=/path/to/folder scripts/start_dev_server.sh   serve a COPY of that folder
 set -euo pipefail
@@ -18,7 +19,7 @@ DEFAULT_PASSWORD="password"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/start_dev_server.sh [-p PASSWORD | --password PASSWORD] [-h|--help]
+Usage: scripts/start_dev_server.sh [-p PASSWORD | --password PASSWORD] [-r | --reload] [-h|--help]
 
 Start a RUNNING web server on a throwaway library and open it in Google Chrome.
 Copies 20 small silent files (or, if OM_DEV_LIBRARY is set, a copy of that folder)
@@ -29,8 +30,14 @@ Ctrl-C stops the server and deletes the temp dir.
   -p, --password  optional  login password for the web UI (default: "password").
                             The default is public knowledge: use it only on this
                             throwaway server, on 127.0.0.1, never on a real library.
+  -r, --reload    optional  watch src/organize_music (.py, .html, .css, .js) and restart the
+                            server when a file changes. The throwaway library, database and
+                            password survive a restart; refresh the browser afterwards.
+                            If the server dies (for example a syntax error mid-edit) it waits
+                            for the next change and starts again.
   OM_DEV_PORT     optional  port to listen on, 127.0.0.1 only (default: 47400)
   OM_DEV_KEEP     optional  set to 1 to keep the temp dir after exit (default: 0)
+  OM_DEV_OPEN     optional  set to 0 to skip opening Chrome (default: 1)
   OM_DEV_LIBRARY  optional  folder to copy into the temp library instead of the fixtures;
                             the original is only read, never changed or scanned in place
 
@@ -41,6 +48,7 @@ EOF
 
 PASSWORD=""
 PASSWORD_GIVEN=0
+RELOAD=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
@@ -50,6 +58,7 @@ while [ $# -gt 0 ]; do
       fi
       PASSWORD="$2"; PASSWORD_GIVEN=1; shift 2 ;;
     --password=*) PASSWORD="${1#--password=}"; PASSWORD_GIVEN=1; shift ;;
+    -r | --reload) RELOAD=1; shift ;;
     *) echo "start_dev_server: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -76,8 +85,13 @@ if [ ! -x "$PYTHON" ] || [ ! -x "$OM" ]; then
 fi
 
 WORK="$(mktemp -d)"
+SERVER_PID=""
 cleanup() {
   trap - EXIT INT TERM
+  if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
   if [ "${OM_DEV_KEEP:-0}" = "1" ]; then
     echo "start_dev_server: kept $WORK" >&2
   else
@@ -158,7 +172,8 @@ echo "start_dev_server: throwaway library in $WORK (Ctrl-C to stop and delete)" 
 (
   for _ in $(seq 1 60); do
     if curl -fsS -o /dev/null "http://127.0.0.1:${PORT}/healthz" 2>/dev/null; then
-      if [ "$(uname -s)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
+      if [ "${OM_DEV_OPEN:-1}" != "0" ] && [ "$(uname -s)" = "Darwin" ] \
+        && command -v open >/dev/null 2>&1; then
         open -a "Google Chrome" "$URL" || echo "start_dev_server: could not open Chrome; open $URL" >&2
       else
         echo "start_dev_server: open $URL in a browser" >&2
@@ -170,4 +185,43 @@ echo "start_dev_server: throwaway library in $WORK (Ctrl-C to stop and delete)" 
   echo "start_dev_server: server did not answer /healthz in 30 s; open $URL yourself" >&2
 ) &
 
-"$OM" serve --config "$WORK/config.yaml"
+if [ "$RELOAD" = "0" ]; then
+  "$OM" serve --config "$WORK/config.yaml"
+  exit $?
+fi
+
+# --reload: run the server in the background and restart it when a watched file changes.
+# A restart releases the writer lock, so the new process takes it again cleanly.
+STAMP="$WORK/.reload_stamp"
+WATCH_DIR="${REPO_DIR}/src/organize_music"
+start_server() {
+  "$OM" serve --config "$WORK/config.yaml" &
+  SERVER_PID=$!
+}
+changed_file() {
+  find "$WATCH_DIR" -type f \( -name '*.py' -o -name '*.html' -o -name '*.css' -o -name '*.js' \) \
+    -newer "$STAMP" -print -quit
+}
+touch "$STAMP"
+echo "start_dev_server: --reload on: watching ${WATCH_DIR#"$REPO_DIR"/} (Ctrl-C to stop)" >&2
+start_server
+announced_stop=0
+while true; do
+  sleep 1
+  changed="$(changed_file)"
+  if [ -n "$changed" ]; then
+    touch "$STAMP"
+    echo "start_dev_server: ${changed#"$REPO_DIR"/} changed, restarting the server" >&2
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      kill "$SERVER_PID" 2>/dev/null || true
+      wait "$SERVER_PID" 2>/dev/null || true
+    fi
+    start_server
+    announced_stop=0
+  elif ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    if [ "$announced_stop" = "0" ]; then
+      echo "start_dev_server: server stopped; waiting for a file change to start it again" >&2
+      announced_stop=1
+    fi
+  fi
+done
