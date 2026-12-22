@@ -3,8 +3,10 @@
 import sys
 from collections import Counter
 from datetime import datetime
+from getpass import getpass
 from pathlib import Path
 
+from organize_music.config import Config
 from organize_music.dupes_report import DupesSummary, build_groups, render_duplicates_report
 from organize_music.fsops.protocol import write_text_atomic
 from organize_music.hash_pipeline import collect_hashes
@@ -14,6 +16,7 @@ from organize_music.pipeline import collect_metadata, read_all, read_result
 from organize_music.reports import ScanSummary, render_metadata_report
 from organize_music.scanner import single_record, walk_library
 from organize_music.tag_view import render_raw, render_tags
+from organize_music.web.auth_store import save_password
 
 EXIT_OK = 0
 BYTES_PER_GB = 1_000_000_000
@@ -120,4 +123,16 @@ def run_tags(path: Path, raw: bool = False) -> int:
     else:
         blocks = [render_tags(interpret(record, read_result(root, record))) for record in records]
     print("\n\n".join(blocks))
+    return EXIT_OK
+
+
+def run_set_password(config: Config) -> int:
+    """Read the web UI password twice (getpass) and store its scrypt hash."""
+    first = getpass("Web UI password: ")
+    second = getpass("Repeat: ")
+    if first != second:
+        raise UsageError("passwords do not match; nothing was written")
+    if not first:
+        raise UsageError("refusing an empty password")
+    _say(f"password stored in {save_password(config.state_dir, first)} (mode 0600)")
     return EXIT_OK

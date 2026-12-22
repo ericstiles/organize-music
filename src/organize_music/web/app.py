@@ -3,6 +3,9 @@
 ``create_app`` builds a FastAPI application over ``library.db``: a JSON
 ``/healthz`` probe, a redirect from ``/`` to ``/files``, the paged ``/files``
 list, and the rename-one preview/confirm routes (PLAN §6.4, issue b8p.30).
+It also wires web auth (PLAN §9.4, organize_music-6tj.12): a signed session
+cookie and the ``/login``/``/logout`` routes; every route except ``/login``,
+``/healthz`` and ``/static`` requires an authenticated session.
 Templates render with Jinja2 autoescape on; the vendored htmx script is served
 from ``/static``. Read-only routes hold no write connection: each request
 opens its own read-only connection to the database.
@@ -14,7 +17,7 @@ import logging
 import sqlite3
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
@@ -23,7 +26,7 @@ from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
 from organize_music.jobs import JobWorker, app_lifespan, utcnow
 from organize_music.mount import is_mount_point
-from organize_music.web import routes_files, routes_rename_one
+from organize_music.web import auth, routes_files, routes_rename_one
 from organize_music.web.errors import install_handlers
 
 # library.db lives beside the rest of the state (backups, the writer lock, ...).
@@ -61,8 +64,13 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.state.state_dir = config.state_dir
     app.state.writer_lock = writer_lock
     app.state.templates = Jinja2Templates(directory=templates_dir)
-    app.include_router(routes_files.router)
-    app.include_router(routes_rename_one.router)
+    # Auth (PLAN §9.4): the session middleware and the login routes, wired
+    # before the error handlers so the PLAN §8 middleware stays outermost.
+    auth.install(app, config)
+    # Every route except /login, /healthz and /static requires a session.
+    protected = [Depends(auth.require_login)]
+    app.include_router(routes_files.router, dependencies=protected)
+    app.include_router(routes_rename_one.router, dependencies=protected)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
     app.add_api_route("/healthz", _healthz, methods=["GET"])
     app.state.job_worker = worker  # for the jobs routes to come (P2-4, P2-8)

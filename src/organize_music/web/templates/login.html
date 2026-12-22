@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Login{% endblock %}
+{% block content %}
+<section class="login">
+  <h2>Log in</h2>
+  <p class="count">The library server is protected by a single password.</p>
+  <form method="post" action="/login">
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" required autofocus />
+    <button type="submit">Log in</button>
+  </form>
+  {% if error %}
+  <div class="error">{{ error }}</div>
+  {% endif %}
+</section>
+{% endblock %}

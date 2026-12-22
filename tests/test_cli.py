@@ -1,5 +1,6 @@
 """End-to-end tests for the `organize-music meta` command."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -395,3 +396,39 @@ def test_rename_command_is_gone() -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main(["rename"])
     assert exc.value.code == 2
+
+
+def _set_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *responses: str) -> int:
+    """Run ``set-password`` with getpass answering ``responses`` in order."""
+    answers = iter(responses)
+    monkeypatch.setattr(cli_commands, "getpass", lambda prompt: next(answers))
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"state_dir: {tmp_path / 'state'}\n", encoding="utf-8")
+    return cli.main(["set-password", "--config", str(cfg)])
+
+
+def test_set_password_writes_auth_json_0600(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _set_password(tmp_path, monkeypatch, "s3cret", "s3cret") == 0
+    path = tmp_path / "state" / "auth.json"
+    assert path.stat().st_mode & 0o777 == 0o600
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["scheme"] == "scrypt" and record["n"] == 2**14
+    assert "password stored" in capsys.readouterr().err
+
+
+def test_set_password_mismatch_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _set_password(tmp_path, monkeypatch, "one", "two") == 2
+    assert not (tmp_path / "state" / "auth.json").exists()
+    assert "do not match" in capsys.readouterr().err
+
+
+def test_set_password_refuses_empty_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _set_password(tmp_path, monkeypatch, "", "") == 2
+    assert not (tmp_path / "state" / "auth.json").exists()
+    assert "empty password" in capsys.readouterr().err
