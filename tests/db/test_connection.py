@@ -9,6 +9,7 @@ and the lock must be released when the with-block exits.
 import fcntl
 import os
 import sqlite3
+import threading
 
 import pytest
 
@@ -127,3 +128,55 @@ def test_enter_closes_fd_on_unexpected_error(tmp_path, monkeypatch):
     leaked_fd = opened_fds[-1]
     with pytest.raises(OSError):
         os.fstat(leaked_fd)
+
+
+def test_open_writer_default_thread_bound(tmp_path):
+    # The default (check_same_thread=True) writer connection is bound to the
+    # thread that opened it: executing from a second thread must raise
+    # sqlite3.ProgrammingError (organize_music-5pc).
+    path = tmp_path / "library.db"
+    conn = open_writer(path)
+    errors: list[BaseException] = []
+
+    def run_in_thread() -> None:
+        try:
+            conn.execute("SELECT 1")
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        thread = threading.Thread(target=run_in_thread)
+        thread.start()
+        thread.join()
+    finally:
+        conn.close()
+    assert len(errors) == 1
+    assert isinstance(errors[0], sqlite3.ProgrammingError)
+
+
+def test_open_writer_check_same_thread_false(tmp_path):
+    # check_same_thread=False: the same connection executes from a second
+    # thread without raising, still with the writer pragmas (WAL, foreign_keys
+    # on); the worker's run_once is driven from the main thread in tests
+    # (organize_music-5pc).
+    path = tmp_path / "library.db"
+    conn = open_writer(path, check_same_thread=False)
+    errors: list[BaseException] = []
+    values: dict[str, object] = {}
+
+    def run_in_thread() -> None:
+        try:
+            values["journal_mode"] = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
+            values["foreign_keys"] = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        thread = threading.Thread(target=run_in_thread)
+        thread.start()
+        thread.join()
+    finally:
+        conn.close()
+    assert errors == []
+    assert values["journal_mode"] == "wal"
+    assert values["foreign_keys"] == 1

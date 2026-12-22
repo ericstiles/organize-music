@@ -17,9 +17,15 @@ class WriterBusy(Exception):
     """Raised when the exclusive writer lock is already held by another process."""
 
 
-def open_writer(path: Path) -> sqlite3.Connection:
-    """Open library.db for writing: WAL, durable commits, foreign keys on."""
-    conn = sqlite3.connect(path)
+def open_writer(path: Path, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Open library.db for writing: WAL, durable commits, foreign keys on.
+
+    ``check_same_thread`` is passed to ``sqlite3.connect``. The job worker
+    opens its connection with ``False`` because ``run_once`` may be driven
+    from the main thread in tests (see ``jobs/worker.py``); every other
+    caller keeps the thread-bound default.
+    """
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
