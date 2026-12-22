@@ -12,6 +12,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from organize_music.config import Config
 from organize_music.db import migrate
 from organize_music.db.files_repo import FilesRepo
@@ -221,7 +223,31 @@ def test_scan_yields_to_queued_batch_and_resumes(tmp_path: Path) -> None:
     conn.close()
 
 
+def _is_case_insensitive(base: Path) -> bool:
+    """Detect a case-insensitive filesystem using a probe in a scratch subdir.
+
+    Same probe as ``tests/fsops/test_primitives.py``: a case-insensitive
+    filesystem (e.g. the default APFS on macOS) cannot hold ``a.mp3`` and
+    ``A.mp3`` side by side (writing one clobbers the other), so the
+    case-variant scan test below cannot run there; a case-sensitive one
+    (Linux ext4/tmpfs) keeps both. Detected at run time by a write +
+    existence probe, never by platform name.
+    """
+    probe_dir = base / "_cs_probe"
+    probe_dir.mkdir(exist_ok=True)
+    (probe_dir / "caseprobe.txt").write_text("x")
+    # os.path.exists honours case-insensitivity; os.listdir does not.
+    return (probe_dir / "CaseProbe.TXT").exists()
+
+
 def test_scan_case_variants_stable_and_surfaced(tmp_path: Path) -> None:
+    # Skipped where the tmp filesystem folds case (e.g. macOS default APFS):
+    # ``A.mp3`` and ``a.mp3`` cannot coexist there, so the collision this test
+    # exercises is impossible. The pure reconcile.diff/dedupe unit tests
+    # still cover the collapse logic without a disk. The skip must come
+    # before the ``unindexed`` assert: with nothing dropped that key is absent.
+    if _is_case_insensitive(tmp_path):
+        pytest.skip("case-insensitive tmp fs: case-variant names cannot coexist")
     # Two files that casefold to one path_key: exactly one row with stable
     # data (status present) across two scans, and the unindexable twin
     # surfaced in each job result instead of corrupting the row.
