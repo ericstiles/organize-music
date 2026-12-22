@@ -19,8 +19,10 @@ from organize_music.db import migrate
 from organize_music.db.files_repo import FileRow, FilesRepo
 from organize_music.models import FileRecord
 from organize_music.web.app import create_app
+from organize_music.web.auth_store import save_password
 
 NOW = "2026-01-01T00:00:00Z"
+TEST_PASSWORD = "test-password"
 
 
 def open_conn(path: Path) -> sqlite3.Connection:
@@ -58,23 +60,34 @@ def migrated_populated(tmp_path: Path, n: int = 0, titles: dict[int, str] | None
 
 
 def client(tmp_path: Path, n: int = 0, titles: dict[int, str] | None = None) -> TestClient:
-    """A TestClient over a migrated library.db holding ``n`` rows."""
+    """A logged-in TestClient over a migrated library.db holding ``n`` rows."""
     migrated_populated(tmp_path, n, titles)
-    overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
-    app = create_app(load_config(None, overrides=overrides))
-    return TestClient(app)
+    return _logged_in(tmp_path)
 
 
 def bare_client(tmp_path: Path) -> tuple[TestClient, Path]:
-    """A TestClient over a state_dir with NO library.db, paired with the db path.
+    """A logged-in TestClient over a state_dir with NO library.db, paired with
+    the db path.
 
     No database is created here, so a read-only ``/files`` request must not
     create one (see organize_music-8gz).
     """
     db = tmp_path / "library.db"
+    return _logged_in(tmp_path), db
+
+
+def _logged_in(tmp_path: Path) -> TestClient:
+    """A TestClient that has logged in (every route requires a session).
+
+    The password is stored with ``save_password`` and the session is set by a
+    real ``POST /login`` (organize_music-6tj.12: ``require_login`` guards
+    every route except ``/login``, ``/healthz`` and ``/static``).
+    """
+    save_password(tmp_path, TEST_PASSWORD)
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
-    app = create_app(load_config(None, overrides=overrides))
-    return TestClient(app), db
+    c = TestClient(create_app(load_config(None, overrides=overrides)))
+    c.post("/login", data={"password": TEST_PASSWORD})
+    return c
 
 
 def test_files_missing_db_does_not_create_it(tmp_path: Path) -> None:

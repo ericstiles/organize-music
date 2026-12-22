@@ -11,6 +11,7 @@ from organize_music.cli_commands import (
     run_dupes,
     run_hash,
     run_meta,
+    run_set_password,
     run_tags,
 )
 from organize_music.cli_serve import run_recover, run_serve
@@ -90,6 +91,12 @@ def _parser() -> argparse.ArgumentParser:
     rec = sub.add_parser("recover", help="recover interrupted operations and exit")
     rec.add_argument("--config", type=Path, default=None, help="YAML config file")
     rec.set_defaults(run=lambda a, c: run_recover(c))
+
+    setpw = sub.add_parser(
+        "set-password", help="set the web UI password (state/auth.json, mode 0600)"
+    )
+    setpw.add_argument("--config", type=Path, default=None, help="YAML config file")
+    setpw.set_defaults(run=lambda a, c: run_set_password(c))
 
     db = sub.add_parser("db", help="library.db maintenance")
     db_sub = db.add_subparsers(dest="db_command", required=True)

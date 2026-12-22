@@ -44,10 +44,12 @@ from organize_music.models import FileRecord
 from organize_music.ops import move
 from organize_music.web import rename_confirm
 from organize_music.web.app import create_app
+from organize_music.web.auth_store import save_password
 
 NOW = "2026-01-01T00:00:00Z"
 CONTENT = b"\x00track-one-audio-bytes\x00"
 REL = "artist/album/001-Song_1.mp3"
+TEST_PASSWORD = "test-password"
 
 
 def _open_conn(path: Path) -> sqlite3.Connection:
@@ -120,8 +122,11 @@ class Env:
             self.lock.__enter__()
             self.wconn = open_writer(self.db)
             self.wconn.execute("SELECT 1 FROM files LIMIT 1").fetchone()
+        save_password(self.state, TEST_PASSWORD)
         self.app = create_app(load_config(None, overrides=overrides), writer_lock=self.lock)
         self.client = TestClient(self.app)
+        # Every route requires a session (organize_music-6tj.12).
+        self.client.post("/login", data={"password": TEST_PASSWORD})
 
     def close(self) -> None:
         """Release the held lock, if any (the fd is unique to this test's state dir).
@@ -564,6 +569,7 @@ def test_two_inprocess_confirms_concurrent_both_commit(tmp_path: Path) -> None:
         first, second = [int(r["batch_id"]) for r in rows]
         # Two clients on two threads: the confirms are in flight at once.
         client2 = TestClient(env.app)
+        client2.post("/login", data={"password": TEST_PASSWORD})
         with ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(env.client.post, f"/batches/{first}/confirm")
             f2 = pool.submit(client2.post, f"/batches/{second}/confirm")

@@ -31,6 +31,7 @@ from organize_music.config import load_config
 from organize_music.errors import USER_MESSAGE, AppError, ErrorCode
 from organize_music.web import errors as web_errors
 from organize_music.web.app import create_app
+from organize_music.web.auth_store import save_password
 from organize_music.web.errors import envelope, install_handlers
 
 _MESSAGE = "Target exists: /lib/a.mp3"
@@ -134,7 +135,11 @@ def test_create_app_registers_the_app_error_handler(tmp_path: Path) -> None:
     def boom() -> None:
         raise AppError(ErrorCode.COLLISION, _MESSAGE)
 
-    resp = TestClient(app).get("/boom")
+    c = TestClient(app)
+    # /boom is a protected route: log in first (organize_music-6tj.12).
+    save_password(tmp_path, "test-password")
+    c.post("/login", data={"password": "test-password"})
+    resp = c.get("/boom")
     assert resp.status_code == 409
     assert resp.json() == {
         "ok": False,
