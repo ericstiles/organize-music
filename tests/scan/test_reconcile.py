@@ -380,6 +380,80 @@ def test_diff_shared_key_without_dropped_param() -> None:
 
 
 # --------------------------------------------------------------------------
+# shared path_key twin tie-break (organize_music-k9y)
+# --------------------------------------------------------------------------
+
+
+def test_twin_case_rename_keeps_row_file() -> None:
+    # A row at 'z/a.mp3' (size 100, mtime 5) with two on-disk twins that
+    # casefold to the same key: 'z/a.MP3' is the row's own file (same size and
+    # mtime), 'z/A.mp3' is an unrelated file. The sort-first twin ('z/A.mp3')
+    # must not win the pairing: the row pairs with its own file and the
+    # unrelated twin is dropped.
+    row = make_row(1, "z/a.mp3", size=100, mtime_ns=5)
+    row_file = make_entry("z/a.MP3", size=100, mtime_ns=5)  # the row's file
+    twin = make_entry("z/A.mp3", size=250, mtime_ns=9)  # an unrelated file
+    disk = [row_file, twin]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, [row], dropped=dropped)
+    assert len(actions) == 1
+    assert actions[0].file_id == 1
+    assert actions[0].kind == "unchanged"
+    assert actions[0].entry == row_file
+    assert [d.entry for d in dropped] == [twin]
+    assert all(d.reason == PATH_KEY_TAKEN for d in dropped)
+
+
+def test_twin_external_move_keeps_moved_file() -> None:
+    # Row 7 at 'old/Song.mp3' (size 300) moved externally to 'new/song.mp3';
+    # an unrelated 'new/Song.mp3' (size 50) shares the key. The sort-first twin
+    # ('new/Song.mp3') must not win: the moved file is kept so row 7 takes
+    # moved_externally, and the unrelated twin is dropped (row 7 is not
+    # 'missing', the twin is not 'discovered').
+    row = make_row(7, "old/Song.mp3", size=300, kind="audio", status="present")
+    moved = make_entry("new/song.mp3", size=300, mtime_ns=5, kind="audio")
+    twin = make_entry("new/Song.mp3", size=50, mtime_ns=9, kind="audio")
+    disk = [moved, twin]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, [row], dropped=dropped)
+    assert sig(actions) == [("moved_externally", 7)]
+    moved_action = [a for a in actions if a.kind == "moved_externally"][0]
+    assert moved_action.entry == moved
+    assert [d.entry for d in dropped] == [twin]
+    assert all(d.reason == PATH_KEY_TAKEN for d in dropped)
+
+
+def test_twin_no_row_no_candidate_keeps_sort_order() -> None:
+    # No row and no moved_externally candidate for the key: the tie-break
+    # falls back to path-sorted order, as before (no behavioural change).
+    disk = [
+        make_entry("z/A.mp3", size=100, mtime_ns=5),
+        make_entry("z/a.mp3", size=250, mtime_ns=9),
+    ]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, [], dropped=dropped)
+    assert [a.kind for a in actions] == ["discovered"]
+    assert actions[0].entry == disk[0]  # 'z/A.mp3' sorts first
+    assert [d.entry for d in dropped] == [disk[1]]
+
+
+def test_twin_several_match_row_falls_back_to_sort_order() -> None:
+    # Several twins match the row equally (same size and mtime): the pairing
+    # is ambiguous, so the tie-break falls back to path-sorted order (no
+    # guessing).
+    row = make_row(1, "z/a.mp3", size=100, mtime_ns=5)
+    first = make_entry("z/A.mp3", size=100, mtime_ns=5)
+    second = make_entry("z/a.MP3", size=100, mtime_ns=5)
+    disk = [first, second]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, [row], dropped=dropped)
+    assert len(actions) == 1
+    assert actions[0].file_id == 1
+    assert actions[0].entry == first  # sort-order fallback, no guessing
+    assert [d.entry for d in dropped] == [second]
+
+
+# --------------------------------------------------------------------------
 # determinism / invariants
 # --------------------------------------------------------------------------
 
