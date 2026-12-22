@@ -14,6 +14,7 @@ signatures; a dedicated test pins the determinism of the full list.
 
 from organize_music.db.files_repo import FileRow
 from organize_music.paths import path_key
+from organize_music.scan.dedupe import PATH_KEY_TAKEN, DroppedEntry
 from organize_music.scan.reconcile import (
     ART_EXTS,
     AUDIO_EXTS,
@@ -277,6 +278,105 @@ def test_case_only_path_difference_is_same_key() -> None:
     disk = [make_entry("A/B.mp3", size=100, mtime_ns=5)]
     rows = [make_row(1, "a/b.mp3", size=100, mtime_ns=5)]
     assert diff(disk, rows) == [Action("unchanged", 1, disk[0])]
+
+
+# --------------------------------------------------------------------------
+# shared path_key: case / Unicode variants (organize_music-mph)
+# --------------------------------------------------------------------------
+
+
+def test_diff_case_variant_entries_single_discovered() -> None:
+    # Two distinct files that casefold to one path_key yield exactly one
+    # discovered action (the sort-order first twin) and one dropped entry;
+    # no row or entry takes two actions.
+    disk = [
+        make_entry("z/A.mp3", size=100, mtime_ns=5),
+        make_entry("z/a.mp3", size=250, mtime_ns=9),
+    ]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, [], dropped=dropped)
+    assert [a.kind for a in actions] == ["discovered"]
+    assert actions[0].entry == disk[0]  # 'z/A.mp3' sorts before 'z/a.mp3'
+    assert [d.entry for d in dropped] == [disk[1]]
+    assert all(d.reason == PATH_KEY_TAKEN for d in dropped)
+
+
+def test_diff_case_variant_entries_with_row() -> None:
+    # A row at 'z/A.mp3' while both twins are on disk: the row takes at most
+    # one action, driven by its own file, and never by the twin's data.
+    disk = [
+        make_entry("z/A.mp3", size=100, mtime_ns=5),
+        make_entry("z/a.mp3", size=250, mtime_ns=9),
+    ]
+    rows = [make_row(1, "z/A.mp3", size=100, mtime_ns=5)]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, rows, dropped=dropped)
+    assert len(actions) == 1
+    assert actions[0].file_id == 1
+    assert actions[0].kind == "unchanged"
+    assert actions[0].entry == disk[0]  # the row's own file
+    assert [d.entry for d in dropped] == [disk[1]]
+
+
+def test_diff_case_variant_row_on_later_twin_wins_pairing() -> None:
+    # The row is at 'z/a.mp3' (later in sort order): the entry that exactly
+    # matches the row's path wins the pairing, not the sort-order first twin
+    # (a different file) — the shape that corrupted the row before the fix.
+    disk = [
+        make_entry("z/A.mp3", size=250, mtime_ns=9),
+        make_entry("z/a.mp3", size=100, mtime_ns=5),
+    ]
+    rows = [make_row(1, "z/a.mp3", size=100, mtime_ns=5)]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, rows, dropped=dropped)
+    assert len(actions) == 1
+    assert actions[0].file_id == 1
+    assert actions[0].kind == "unchanged"
+    assert actions[0].entry == disk[1]  # the row's own file, 'z/a.mp3'
+    assert [d.entry for d in dropped] == [disk[0]]
+
+
+def test_diff_nfc_nfd_variant_entries_single_discovered() -> None:
+    # Composed and decomposed 'e-acute' share a path_key (the NFC axis):
+    # one discovered, one dropped — pinning the normalisation axis, not
+    # only case.
+    composed = "z/titled-\u00e9.mp3"
+    decomposed = "z/titled-e\u0301.mp3"
+    assert path_key(composed) == path_key(decomposed)
+    disk = [
+        make_entry(composed, size=100, mtime_ns=5),
+        make_entry(decomposed, size=250, mtime_ns=9),
+    ]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, [], dropped=dropped)
+    assert [a.kind for a in actions] == ["discovered"]
+    # 'e' (U+0065) sorts before 'é' (U+00E9): the decomposed twin is kept.
+    assert actions[0].entry == disk[1]
+    assert [d.entry for d in dropped] == [disk[0]]
+
+
+def test_diff_single_entry_per_key_drops_nothing() -> None:
+    # One entry per key (a case-only rename of the row's file) is normal
+    # pairing: unchanged, and nothing is dropped.
+    disk = [make_entry("z/A.mp3", size=100, mtime_ns=5)]
+    rows = [make_row(1, "z/a.mp3", size=100, mtime_ns=5)]
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, rows, dropped=dropped)
+    assert actions == [Action("unchanged", 1, disk[0])]
+    assert dropped == []
+
+
+def test_diff_shared_key_without_dropped_param() -> None:
+    # Without the dropped out-parameter the collapse is still applied (the
+    # one-action-per-row invariant holds for every caller); the twin is
+    # simply not surfaced.
+    disk = [
+        make_entry("z/A.mp3", size=100, mtime_ns=5),
+        make_entry("z/a.mp3", size=250, mtime_ns=9),
+    ]
+    actions = diff(disk, [])
+    assert [a.kind for a in actions] == ["discovered"]
+    assert actions[0].entry == disk[0]
 
 
 # --------------------------------------------------------------------------

@@ -6,6 +6,8 @@ disk entries against the ``files`` rows (:func:`reconcile.diff`), applies the
 actions (:mod:`db.files_scan`), re-reads tags for discovered/changed audio
 (:func:`pipeline.read_result` + :func:`metadata.interpret`), commits every 200
 files, reports progress, and yields to a queued batch or honours a cancel.
+Disk entries dropped for sharing a ``path_key`` with an indexed twin
+(unindexable) are reported in the job result as ``unindexed``.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from organize_music.metadata import interpret
 from organize_music.models import FIELD_NAMES, FileRecord, RawTags, ReadResult, TrackMetadata
 from organize_music.mount import unmounted_mount_point
 from organize_music.pipeline import read_result
+from organize_music.scan.dedupe import DroppedEntry
 from organize_music.scan.reconcile import Action, DiskEntry, classify_kind, diff
 from organize_music.scanner import walk_library
 
@@ -51,7 +54,8 @@ def scan_handler(ctx: JobContext, config: Config) -> JobResult:
 
     disk = _collect_disk_entries(root)
     rows_by_id = {row.file_id: row for row in _all_rows(ctx.conn)}
-    actions = diff(disk, list(rows_by_id.values()))
+    dropped: list[DroppedEntry] = []
+    actions = diff(disk, list(rows_by_id.values()), dropped=dropped)
     total = len(actions)
     now = utcnow()
     for index, action in enumerate(actions, start=1):
@@ -68,7 +72,11 @@ def scan_handler(ctx: JobContext, config: Config) -> JobResult:
             return JobResult(state="paused")
     ctx.conn.commit()
     ctx.report(total, total)
-    return JobResult(state="succeeded", result={"actions": total})
+    result: dict[str, object] = {"actions": total}
+    if dropped:
+        # Unindexable twins (one files row per path_key): surfaced, not lost.
+        result["unindexed"] = [{"path": d.entry.path, "reason": d.reason} for d in dropped]
+    return JobResult(state="succeeded", result=result)
 
 
 def _collect_disk_entries(root: Path) -> list[DiskEntry]:

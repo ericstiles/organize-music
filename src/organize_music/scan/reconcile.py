@@ -8,9 +8,13 @@ through the injected ``hashes_for`` callable (a :class:`DiskEntry` mapped to its
 audio hash or ``None``), so hashing never happens here.
 
 Matching is by ``paths.path_key`` (NFC-normalised, casefolded), so a case-only
-rename is the same key. The action kinds are ``unchanged``, ``changed``,
-``missing``, ``returned``, ``moved_externally`` and ``discovered``. No row and
-no disk entry ever takes more than one action.
+rename is the same key. Disk entries sharing a ``path_key`` (case-only or
+NFC/NFD variants on a case-sensitive filesystem) collapse to one per key
+before pairing, with the dropped twins surfaced through the ``dropped``
+out-parameter, so no row takes two actions and no ``discovered`` insert can
+collide. The action kinds are ``unchanged``, ``changed``, ``missing``,
+``returned``, ``moved_externally`` and ``discovered``. No row and no disk
+entry ever takes more than one action.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from dataclasses import dataclass
 from organize_music.db.files_repo import FileRow
 from organize_music.metadata import AUDIO_EXTS
 from organize_music.paths import path_key
+from organize_music.scan.dedupe import DroppedEntry, dedupe_by_key
 
 #: Artwork extensions (PLAN §5: ``kind='art'``); anything else is not indexed.
 ART_EXTS: frozenset[str] = frozenset({"jpg", "jpeg", "png", "gif", "bmp", "webp"})
@@ -74,6 +79,7 @@ def diff(
     disk: Sequence[DiskEntry],
     rows: Sequence[FileRow],
     hashes_for: Callable[[DiskEntry], str | None] | None = None,
+    dropped: list[DroppedEntry] | None = None,
 ) -> list[Action]:
     """Compare ``disk`` against ``rows`` and return the actions to apply.
 
@@ -87,14 +93,21 @@ def diff(
     one); with more than one candidate, the audio hash (via ``hashes_for``) must
     single out exactly one. Otherwise the entry is ``discovered``. No row or
     entry takes more than one action.
+
+    Entries sharing a ``path_key`` collapse to one per key before pairing (the
+    entry matching the row's path wins when a row exists for the key, else the
+    first in path-sorted order); the dropped twins are appended to ``dropped``
+    when it is not ``None`` (reason ``path_key taken``).
     """
     rows_by_key: dict[str, FileRow] = {}
     for row in rows:
         if row.path_key is not None:
             rows_by_key[row.path_key] = row
-    entries_by_key: dict[str, DiskEntry] = {}
-    for entry in disk:
-        entries_by_key[path_key(entry.path)] = entry
+    # One entry per path_key: see dedupe_by_key for the winner and for why the
+    # dropped twins are reported (a second insert would violate the unique
+    # path_key index; two actions on one row would corrupt it).
+    disk = dedupe_by_key(disk, rows_by_key, dropped)
+    entries_by_key = {path_key(entry.path): entry for entry in disk}
 
     actions: list[Action] = []
 
