@@ -38,7 +38,7 @@ Needs .venv (pip install -e '.[dev]') and curl.
 
   OM_E2E_PORT  optional  local port for the temporary server (default: 47321)
 
-To browse a running server instead, use scripts/dev_server.sh.
+To browse a running server instead, use scripts/start_dev_server.sh.
 EOF
 }
 case "${1:-}" in
