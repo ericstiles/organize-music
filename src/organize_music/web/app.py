@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -51,7 +52,19 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     the client prefers HTML (organize_music-6tj.20, organize_music-6tj.22).
     """
     worker = JobWorker(db_path=config.state_dir / _DB_NAME, handlers={}, clock=utcnow)
-    app = FastAPI(title="organize-music", lifespan=app_lifespan(worker))
+
+    def lifespan(app: FastAPI) -> AbstractAsyncContextManager[None]:
+        """Start this worker with the app; stop it on shutdown (PLAN §6.4).
+
+        Starlette calls ``lifespan(app)`` and expects an async context manager
+        back. ``app_lifespan`` is the ``@asynccontextmanager`` itself, so it is
+        invoked with the worker here, not when the FastAPI instance is built:
+        passing the already-invoked context manager made Starlette call it as a
+        decorator and crashed on startup (organize_music-s80).
+        """
+        return app_lifespan(worker)
+
+    app = FastAPI(title="organize-music", lifespan=lifespan)
     static_dir = Path(__file__).parent / "static"
     templates_dir = Path(__file__).parent / "templates"
     app.state.db_path = config.state_dir / _DB_NAME
