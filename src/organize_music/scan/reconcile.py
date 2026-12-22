@@ -95,18 +95,27 @@ def diff(
     entry takes more than one action.
 
     Entries sharing a ``path_key`` collapse to one per key before pairing (the
-    entry matching the row's path wins when a row exists for the key, else the
-    first in path-sorted order); the dropped twins are appended to ``dropped``
-    when it is not ``None`` (reason ``path_key taken``).
+    kept entry is the one whose path exactly matches the row, else the unique
+    one matching the row's size and ``mtime_ns``, else the unique one matching
+    a ``moved_externally`` candidate, else the first in path-sorted order; ties
+    fall back to path-sorted order); the dropped twins are appended to
+    ``dropped`` when it is not ``None`` (reason ``path_key taken``).
     """
     rows_by_key: dict[str, FileRow] = {}
     for row in rows:
         if row.path_key is not None:
             rows_by_key[row.path_key] = row
+    # Candidate rows for moved_externally: rows whose key is absent on disk and
+    # that are not 'gone' (gone rows have a NULL path_key and are skipped).
+    # Computed before the collapse: dedupe_by_key keeps one entry per key, so
+    # the set of on-disk keys is unchanged by it, and the same list feeds both
+    # the twin tie-break and Pass 2.
+    disk_keys = {path_key(entry.path) for entry in disk}
+    candidates = [row for row in rows if row.path_key is not None and row.path_key not in disk_keys]
     # One entry per path_key: see dedupe_by_key for the winner and for why the
     # dropped twins are reported (a second insert would violate the unique
     # path_key index; two actions on one row would corrupt it).
-    disk = dedupe_by_key(disk, rows_by_key, dropped)
+    disk = dedupe_by_key(disk, rows_by_key, dropped, candidates=candidates)
     entries_by_key = {path_key(entry.path): entry for entry in disk}
 
     actions: list[Action] = []
@@ -124,11 +133,6 @@ def diff(
             kind = "changed"
         actions.append(Action(kind, row.file_id, entry))
 
-    # Candidate rows for moved_externally: rows whose key is absent on disk and
-    # that are not 'gone' (gone rows have a NULL path_key and are skipped).
-    candidates = [
-        row for row in rows if row.path_key is not None and row.path_key not in entries_by_key
-    ]
     unmatched = sorted(
         (entry for entry in disk if path_key(entry.path) not in rows_by_key),
         key=lambda e: e.path,
