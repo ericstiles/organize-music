@@ -85,7 +85,10 @@ def _logged_in(tmp_path: Path) -> TestClient:
     """
     save_password(tmp_path, TEST_PASSWORD)
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
-    c = TestClient(create_app(load_config(None, overrides=overrides)))
+    c = TestClient(
+        create_app(load_config(None, overrides=overrides)),
+        base_url="http://127.0.0.1:8765",
+    )
     c.post("/login", data={"password": TEST_PASSWORD})
     return c
 
@@ -133,7 +136,7 @@ def test_healthz_reports_db_false_when_library_db_missing(tmp_path: Path) -> Non
     # (every component healthy) must be false, not crash.
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
     app = create_app(load_config(None, overrides=overrides))
-    resp = TestClient(app).get("/healthz")
+    resp = TestClient(app, base_url="http://127.0.0.1:8765").get("/healthz")
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is False
@@ -145,7 +148,7 @@ def test_healthz_reports_db_false_for_corrupt_file(tmp_path: Path) -> None:
     (tmp_path / "library.db").write_text("not a database", encoding="utf-8")
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
     app = create_app(load_config(None, overrides=overrides))
-    resp = TestClient(app).get("/healthz")
+    resp = TestClient(app, base_url="http://127.0.0.1:8765").get("/healthz")
     assert resp.status_code == 200
     assert resp.json()["db"] is False
 
@@ -164,7 +167,7 @@ def test_healthz_ok_false_when_open_reader_raises(
     monkeypatch.setattr(web_app, "open_reader", _raise)
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
     app = create_app(load_config(None, overrides=overrides))
-    resp = TestClient(app).get("/healthz")
+    resp = TestClient(app, base_url="http://127.0.0.1:8765").get("/healthz")
     assert resp.status_code == 200
     body = resp.json()
     assert body["db"] is False
@@ -178,7 +181,7 @@ def test_healthz_ok_false_for_non_sqlite_bytes(tmp_path: Path) -> None:
     (tmp_path / "library.db").write_bytes(b"\xde\xad\xbe\xef" * 256)
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
     app = create_app(load_config(None, overrides=overrides))
-    resp = TestClient(app).get("/healthz")
+    resp = TestClient(app, base_url="http://127.0.0.1:8765").get("/healthz")
     assert resp.status_code == 200
     body = resp.json()
     assert body["db"] is False
@@ -202,7 +205,7 @@ def test_healthz_logs_probe_failure_at_warning(
     overrides = {"state_dir": tmp_path, "library_mount": tmp_path}
     app = create_app(load_config(None, overrides=overrides))
     with caplog.at_level(logging.WARNING):
-        resp = TestClient(app).get("/healthz")
+        resp = TestClient(app, base_url="http://127.0.0.1:8765").get("/healthz")
     assert resp.status_code == 200
     assert resp.json() == {"ok": False, "db": False, "library_mounted": True}
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]

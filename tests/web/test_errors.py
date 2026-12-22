@@ -135,7 +135,7 @@ def test_create_app_registers_the_app_error_handler(tmp_path: Path) -> None:
     def boom() -> None:
         raise AppError(ErrorCode.COLLISION, _MESSAGE)
 
-    c = TestClient(app)
+    c = TestClient(app, base_url="http://127.0.0.1:8765")
     # /boom is a protected route: log in first (organize_music-6tj.12).
     save_password(tmp_path, "test-password")
     c.post("/login", data={"password": "test-password"})

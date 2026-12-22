@@ -32,6 +32,9 @@ DEFAULTS: dict[str, object] = {
     "bind_host": "127.0.0.1",
     "bind_port": 8765,
     "mutations_enabled": False,
+    # Extra Host-header names the web UI accepts (besides bind_host, localhost
+    # and 127.0.0.1), e.g. the Pi's LAN hostname or a reverse-proxy name.
+    "extra_hosts": [],
 }
 _PATH_KEYS = ("library", "index", "reports", "quarantine")
 # Everything below must live outside the library root, so rsync --delete and a
@@ -60,6 +63,8 @@ class Config:
     bind_host: str
     bind_port: int
     mutations_enabled: bool
+    # Extra Host-header names accepted by the web UI (PLAN §9.4 Host allowlist).
+    extra_hosts: tuple[str, ...] = ()
 
 
 def _default_path() -> Path:
@@ -164,6 +169,7 @@ def load_config(path: Path | None, overrides: Mapping[str, object] | None = None
         bind_host=_as_str("bind_host", values["bind_host"]),
         bind_port=bind_port,
         mutations_enabled=_coerce_bool("mutations_enabled", values["mutations_enabled"]),
+        extra_hosts=_as_str_list("extra_hosts", values["extra_hosts"]),
     )
     _validate_layout(config)
     return config

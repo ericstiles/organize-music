@@ -27,7 +27,7 @@ from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
 from organize_music.jobs import JobWorker, app_lifespan, utcnow
 from organize_music.mount import is_mount_point
-from organize_music.web import auth, routes_files, routes_rename_one
+from organize_music.web import auth, hosts, routes_files, routes_rename_one
 from organize_music.web.errors import install_handlers
 
 # library.db lives beside the rest of the state (backups, the writer lock, ...).
@@ -80,6 +80,10 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     # Auth (PLAN §9.4): the session middleware and the login routes, wired
     # before the error handlers so the PLAN §8 middleware stays outermost.
     auth.install(app, config)
+    # Host allowlist and Origin check (PLAN §9.4, organize_music-6tj.23): wired
+    # after auth (so it runs before the session and the CSRF check to come)
+    # and before install_handlers (so the PLAN §8 middleware stays outermost).
+    hosts.install_hosts(app, config)
     # Every route except /login, /healthz and /static requires a session.
     protected = [Depends(auth.require_login)]
     app.include_router(routes_files.router, dependencies=protected)
