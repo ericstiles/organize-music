@@ -108,6 +108,23 @@ def test_ci_workflow_enforces_80_percent_coverage() -> None:
     assert any("--cov-fail-under=80" in run for run in pytest_runs)
 
 
+def test_ci_runs_tracer_e2e() -> None:
+    """The quality-gate job runs scripts/tracer_e2e.sh after the Tests step.
+
+    The tracer starts the real server and kills it mid-rename, so a server
+    that cannot start (or whose crash recovery is broken) fails the build
+    instead of leaving CI green (organize_music-5rk).
+    """
+    workflow = _load()
+    steps = _job(workflow)["steps"]
+    runs = [step.get("run", "") for step in steps]
+    tracer_idx = [i for i, run in enumerate(runs) if "scripts/tracer_e2e.sh" in run]
+    assert tracer_idx, "no step runs scripts/tracer_e2e.sh"
+    tests_idx = [i for i, run in enumerate(runs) if "pytest" in run]
+    assert tests_idx, "no pytest (Tests) step"
+    assert tracer_idx[0] > tests_idx[0], "the Tracer E2E step must come after the Tests step"
+
+
 def test_ci_has_audit_job_running_pip_audit_strict() -> None:
     workflow = _load()
     job = _audit_job(workflow)

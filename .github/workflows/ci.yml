@@ -49,6 +49,20 @@ jobs:
       - name: Tests
         run: pytest -q --cov=organize_music --cov-report=term --cov-fail-under=80
 
+      # The tracer starts the real server, renames a file over HTTP, and
+      # kills it mid-rename, so a server that cannot start (or whose crash
+      # recovery is broken) fails the build (organize_music-5rk). The
+      # Install step above installs into the runner's Python, not .venv, so
+      # the script's interpreter/console-script defaults are overridden with
+      # the PATH lookups; OM_E2E_PORT keeps the temporary server off its
+      # default port in case a cancelled run left one listening.
+      - name: Tracer E2E
+        env:
+          OM_E2E_PYTHON: python
+          OM_E2E_OM: organize-music
+          OM_E2E_PORT: "47322"
+        run: scripts/tracer_e2e.sh
+
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10

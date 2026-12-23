@@ -6,8 +6,10 @@
 #   1. build a temp library from tests/fixtures (20 copies, varied names),
 #      write a temp config (mutations_enabled: true) and scan the library
 #      into a fresh library.db with the small helper embedded below,
-#   2. run `organize-music serve` in the background and rename one file over
-#      HTTP (curl) -- the happy path,
+#   2. run `organize-music serve` in the background, log in with the known
+#      password (a curl cookie jar) and read the per-session CSRF token from
+#      a rendered page, then rename one file over HTTP (curl) -- the happy
+#      path,
 #   3. restart serve with OM_FAULT_SLEEP_AFTER=applied in its environment,
 #      start a second rename over HTTP, and kill -9 the server inside the
 #      hook's 30 s sleep (the file is already renamed on disk, the row is
@@ -23,6 +25,14 @@
 # lifetime, so an external scan cannot write to library.db while a server is
 # running. The helper populates library.db first; the server then starts
 # against the already-scanned library.
+#
+# The server is behind a login (PLAN §9.4): before the first serve the script
+# stores a known password in the temp state dir (organize-music set-password
+# is interactive, the tracer is not); after each serve it logs in with curl
+# (a cookie jar) and reads the per-session CSRF token from a rendered page.
+# Every mutating request sends the session cookie and the token. Both survive
+# the crash-phase restart: secret.key persists in the state dir, so the signed
+# cookie (which carries the token) stays valid.
 set -euo pipefail
 
 usage() {
@@ -34,9 +44,12 @@ runs `organize-music serve`, renames a file over HTTP, then kills the server wit
 kill -9 mid-rename, restarts it, and checks recovery and that disk and DB agree.
 A test, not a server: it exits when done and deletes its temp dir.
 Prints 'TRACER OK' and exits 0 on success, non-zero on any mismatch. Takes no arguments.
-Needs .venv (pip install -e '.[dev]') and curl.
+Needs the project installed and curl: by default .venv
+(python3 -m venv .venv && .venv/bin/pip install -e '.[dev]').
 
-  OM_E2E_PORT  optional  local port for the temporary server (default: 47321)
+  OM_E2E_PORT    optional  local port for the temporary server (default: 47321)
+  OM_E2E_PYTHON  optional  the python to run with (default: .venv/bin/python)
+  OM_E2E_OM      optional  the organize-music executable (default: .venv/bin/organize-music)
 
 To browse a running server instead, use scripts/start_dev_server.sh.
 EOF
@@ -48,15 +61,37 @@ case "${1:-}" in
 esac
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PYTHON="${REPO_DIR}/.venv/bin/python"
-OM="${REPO_DIR}/.venv/bin/organize-music"
 PORT="${OM_E2E_PORT:-47321}"
 BASE_URL="http://127.0.0.1:${PORT}"
 
-if [ ! -x "$PYTHON" ] || [ ! -x "$OM" ]; then
-  echo "tracer_e2e: missing $PYTHON / $OM -- install first: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'" >&2
+# The python and the organize-music executable: by default the repo's .venv
+# (AGENTS_LOCAL.md: pip install -e '.[dev]'); CI installs into the runner's
+# Python and overrides with OM_E2E_PYTHON/OM_E2E_OM (ci.yml's Tracer E2E
+# step). A value with no slash is resolved on PATH.
+resolve_exe() {
+  local exe="$1"
+  if [ -x "$exe" ]; then
+    printf '%s\n' "$exe"
+    return 0
+  fi
+  case "$exe" in
+    */*) ;;  # an explicit path must be executable as-is
+    *)
+      command -v "$exe" >/dev/null 2>&1 || return 1
+      command -v "$exe"
+      return 0
+      ;;
+  esac
+  return 1
+}
+PYTHON="$(resolve_exe "${OM_E2E_PYTHON:-${REPO_DIR}/.venv/bin/python}")" || {
+  echo "tracer_e2e: missing ${OM_E2E_PYTHON:-.venv/bin/python} -- install first: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'" >&2
   exit 1
-fi
+}
+OM="$(resolve_exe "${OM_E2E_OM:-${REPO_DIR}/.venv/bin/organize-music}")" || {
+  echo "tracer_e2e: missing ${OM_E2E_OM:-.venv/bin/organize-music} -- install first: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'" >&2
+  exit 1
+}
 command -v curl >/dev/null 2>&1 || {
   echo "tracer_e2e: curl is required" >&2
   exit 1
@@ -106,6 +141,9 @@ Usage: scan_helper.py <command> <library> <state> [extra...]
 
 Commands:
   scan              walk <library> into <state>/library.db (fresh rows)
+  save-auth PW      write <state>/auth.json holding PW's scrypt record (the
+                    server's login; set-password is interactive, the tracer
+                    is not)
   digests           one content SHA-256 per library file, one per line
   file-id PATH      the file_id of the row at PATH (or 'none')
   row-of FILE_ID    'path row_version' of that row
@@ -159,6 +197,13 @@ def main() -> int:
         finally:
             conn.close()
         print(f"scan: {count} files into {db}")
+        return 0
+
+    if command == "save-auth":
+        from organize_music.web.auth_store import save_password
+
+        path = save_password(state, extra[0])
+        print(f"auth: wrote {path}")
         return 0
 
     if command == "digests":
@@ -306,6 +351,46 @@ if __name__ == "__main__":
 PYEOF
 
 # ---------------------------------------------------------------------------
+# web auth (PLAN §9.4): the known password, the session cookie, the token
+# ---------------------------------------------------------------------------
+# A password known to the tracer only: it is stored in the temp state dir
+# (deleted with the temp dir by cleanup) and never leaves this machine.
+PASSWORD="tracer-test-password"
+JAR="$WORK/cookies.txt"
+CSRF_TOKEN=""
+
+# set-password is interactive (getpass); the tracer stores the password
+# non-interactively through the helper instead.
+save_password_noninteractive() {
+  "$PYTHON" "$HELPER" save-auth "$LIBRARY" "$STATE" "$PASSWORD" >&2
+}
+
+# Log in with curl. It sends no Accept header, so the server treats it as a
+# JSON client: 200 on success, 401 on a wrong password, 429 when locked out.
+# -c stores the signed session cookie in the jar.
+login() {
+  local code
+  code="$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -X POST \
+    --data-urlencode "password=$PASSWORD" "$BASE_URL/login")"
+  [ "$code" = "200" ] || fail "login got HTTP $code"
+}
+
+# The per-session CSRF token (organize_music-6tj.14) is issued into the
+# session when the first page renders; GET /files renders it into
+# base.html's meta tag and re-issues the cookie (which now carries the
+# token). -b and -c use the same jar so the re-issued cookie is persisted:
+# a read-only -b would keep serving the pre-token cookie and every mutation
+# would 403.
+fetch_csrf_token() {
+  local html
+  html="$(curl -s -b "$JAR" -c "$JAR" "$BASE_URL/files")"
+  CSRF_TOKEN="$(printf '%s\n' "$html" \
+    | sed -n 's/.*<meta name="csrf-token" content="\([^"]*\)".*/\1/p' \
+    | head -n 1)"
+  [ -n "$CSRF_TOKEN" ] || fail "could not read the CSRF token from /files"
+}
+
+# ---------------------------------------------------------------------------
 # 1. temp library (20 copies of the two silent fixtures, varied names)
 # ---------------------------------------------------------------------------
 mkdir -p "$LIBRARY" "$STATE" "$OM_WORK" "$PURGE"
@@ -329,9 +414,12 @@ bind_port: $PORT
 mutations_enabled: true
 EOF
 
-# The scan runs before the first serve (see the header note).
+# The scan runs before the first serve (see the header note), and the known
+# password goes into the temp state dir the same way: the login route loads
+# auth.json per request, but saving it first keeps the story linear.
 "$PYTHON" "$HELPER" scan "$LIBRARY" "$STATE" >&2
 DIGESTS_BEFORE="$("$PYTHON" "$HELPER" digests "$LIBRARY" "$STATE" | sort)"
+save_password_noninteractive
 
 # ---------------------------------------------------------------------------
 # server lifecycle
@@ -382,11 +470,13 @@ rename_over_http() {
   file_id="$("$PYTHON" "$HELPER" file-id "$LIBRARY" "$STATE" "$1")"
   [ "$file_id" != "none" ] || fail "no row for $1 (scan did not see it?)"
   code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+    -b "$JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
     --data-urlencode "new_name=$2" "$BASE_URL/files/$file_id/rename")"
   [ "$code" = "200" ] || fail "preview of $1 -> $2 got HTTP $code"
   draft="$("$PYTHON" "$HELPER" draft-id "$LIBRARY" "$STATE")"
   [ "$draft" != "none" ] || fail "no draft batch stored for $1"
-  code2="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE_URL/batches/$draft/confirm")"
+  code2="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+    -b "$JAR" -H "X-CSRF-Token: $CSRF_TOKEN" "$BASE_URL/batches/$draft/confirm")"
   [ "$code2" = "200" ] || fail "confirm of $1 -> $2 got HTTP $code2"
   echo "$file_id $code $code2"
 }
@@ -397,6 +487,8 @@ rename_over_http() {
 echo "tracer: serve (no fault hook) on $BASE_URL" >&2
 start_server ""
 wait_server
+login
+fetch_csrf_token
 RESULT_1="$(rename_over_http "T001.mp3" "T001-renamed.mp3")"
 FILE_ID_1="$(printf '%s\n' "$RESULT_1" | cut -d' ' -f1)"
 [ -f "$LIBRARY/T001-renamed.mp3" ] || fail "T001-renamed.mp3 missing on disk"
@@ -416,16 +508,21 @@ stop_server
 echo "tracer: serve with OM_FAULT_SLEEP_AFTER=applied on $BASE_URL" >&2
 start_server applied
 wait_server
+# The session from the happy path survives this restart: secret.key persists
+# in the state dir, so the jar's signed cookie (which carries the CSRF
+# token) is still valid.
 FILE_ID_2="$("$PYTHON" "$HELPER" file-id "$LIBRARY" "$STATE" T002.mp3)"
 [ "$FILE_ID_2" != "none" ] || fail "no row for T002.mp3"
 CODE_P2="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -b "$JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
   --data-urlencode "new_name=T002-crashed.mp3" "$BASE_URL/files/$FILE_ID_2/rename")"
 [ "$CODE_P2" = "200" ] || fail "preview of T002.mp3 got HTTP $CODE_P2"
 DRAFT_2="$("$PYTHON" "$HELPER" draft-id "$LIBRARY" "$STATE")"
 [ "$DRAFT_2" != "none" ] || fail "no draft stored for T002.mp3"
 # The confirm blocks in the hook's 30 s sleep, so it runs in the background;
 # its outcome is judged from the database, not the HTTP code.
-curl -s -o /dev/null -X POST "$BASE_URL/batches/$DRAFT_2/confirm" 2>/dev/null &
+curl -s -o /dev/null -X POST -b "$JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
+  "$BASE_URL/batches/$DRAFT_2/confirm" 2>/dev/null &
 CURL_PID=$!
 # Wait for the op to reach 'applied': the rename is done on disk and the hook
 # is now inside its 30 s sleep. Break out early if it commits instead (the
