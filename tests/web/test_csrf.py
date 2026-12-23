@@ -16,7 +16,6 @@ import re
 import sqlite3
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from organize_music.config import load_config
@@ -25,7 +24,7 @@ from organize_music.db.files_repo import FilesRepo
 from organize_music.models import FileRecord
 from organize_music.web.app import create_app
 from organize_music.web.auth_store import save_password
-from organize_music.web.csrf import FIELD, MESSAGE, TOKEN_KEY, STATUS
+from organize_music.web.csrf import FIELD, MESSAGE, STATUS, TOKEN_KEY, ensure_token
 
 NOW = "2026-01-01T00:00:00Z"
 PASSWORD = "csrf-password"
@@ -144,3 +143,15 @@ def test_csrf_403_html_accept_renders_page(tmp_path: Path) -> None:
     assert resp.status_code == STATUS
     assert resp.headers["content-type"].startswith("text/html")
     assert MESSAGE in resp.text
+
+
+def test_ensure_token_creates_stores_and_stays_stable() -> None:
+    """``ensure_token`` stores a >=16-char token under ``TOKEN_KEY`` and never
+    re-rolls it for the same session; a different session gets a different one."""
+    session: dict[str, str] = {}
+    first = ensure_token(session)
+    assert session[TOKEN_KEY] == first
+    assert len(first) >= 16  # secrets.token_urlsafe(32)
+    assert ensure_token(session) == first  # no re-roll for the same session
+    other: dict[str, str] = {}
+    assert ensure_token(other) != first  # per-session, not shared
