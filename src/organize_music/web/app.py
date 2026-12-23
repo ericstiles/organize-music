@@ -27,7 +27,7 @@ from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
 from organize_music.jobs import JobWorker, app_lifespan, utcnow
 from organize_music.mount import is_mount_point
-from organize_music.web import auth, hosts, routes_files, routes_rename_one
+from organize_music.web import auth, csrf, hosts, routes_files, routes_rename_one
 from organize_music.web.errors import install_handlers
 
 # library.db lives beside the rest of the state (backups, the writer lock, ...).
@@ -76,7 +76,17 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.state.purge_dir = config.purge_dir
     app.state.state_dir = config.state_dir
     app.state.writer_lock = writer_lock
-    app.state.templates = Jinja2Templates(directory=templates_dir)
+    # The context processor issues the per-session CSRF token into the
+    # session on the first page render and hands it to base.html's <meta>
+    # tag (PLAN §9.4, P2-10, organize_music-6tj.14).
+    app.state.templates = Jinja2Templates(
+        directory=templates_dir,
+        context_processors=[csrf.context],
+    )
+    # CSRF (PLAN §9.4, P2-10): wired before the session middleware
+    # (add_middleware layers are outermost-last) so the token check runs
+    # on the loaded session.
+    csrf.install(app)
     # Auth (PLAN §9.4): the session middleware and the login routes, wired
     # before the error handlers so the PLAN §8 middleware stays outermost.
     auth.install(app, config)

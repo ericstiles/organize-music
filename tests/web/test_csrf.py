@@ -1,0 +1,157 @@
+"""Tests for the per-session CSRF token (PLAN §9.4, P2-10).
+
+A LAN service that moves files must reject forged cross-site POSTs: every
+non-GET/HEAD request carries a per-session token (``secrets.token_urlsafe(32)``)
+in the ``X-CSRF-Token`` header (htmx ``hx-headers``, set from ``base.html``) or
+a ``csrf_token`` form field, compared with ``hmac.compare_digest``. A missing
+or wrong token answers 403 ``INVALID_INPUT``. GET handlers never mutate, so they
+never need the token. ``/login`` and ``/logout`` (the auth session routes) are
+exempt: the token is issued into the session once the first page renders, and a
+logged-in session can be logged out by design.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from organize_music.config import load_config
+from organize_music.db import migrate
+from organize_music.db.files_repo import FilesRepo
+from organize_music.models import FileRecord
+from organize_music.web.app import create_app
+from organize_music.web.auth_store import save_password
+from organize_music.web.csrf import FIELD, MESSAGE, STATUS, TOKEN_KEY, ensure_token
+
+NOW = "2026-01-01T00:00:00Z"
+PASSWORD = "csrf-password"
+# base_url makes TestClient send ``Host: localhost`` (allowed by the Host
+# allowlist, organize_music-6tj.14 web/hosts.py) instead of httpx's testserver.
+BASE_URL = "http://localhost"
+
+
+def _client(tmp_path: Path) -> tuple[TestClient, int]:
+    """A logged-in client over a one-file library; returns (client, file_id)."""
+    root = tmp_path / "library"
+    state = tmp_path / "state"
+    work = tmp_path / "work"
+    purge = tmp_path / "purge"
+    for d in (state, work, purge):
+        d.mkdir()
+    src = root / "a" / "one.mp3"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"track-bytes")
+    db = state / "library.db"
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    migrate(conn, db, state / "backups", NOW)
+    st = src.stat()
+    file_id = FilesRepo(conn).insert_scanned(
+        FileRecord(path=Path("a/one.mp3"), size=st.st_size, mtime_ns=st.st_mtime_ns, ext="mp3"),
+        "audio",
+        NOW,
+    )
+    conn.commit()
+    conn.close()
+    save_password(state, PASSWORD)
+    overrides = {
+        "library": root,
+        "library_mount": root,
+        "state_dir": state,
+        "work_dir": work,
+        "purge_dir": purge,
+    }
+    client = TestClient(create_app(load_config(None, overrides=overrides)), base_url=BASE_URL)
+    client.post("/login", data={"password": PASSWORD})
+    return client, file_id
+
+
+def _token(client: TestClient, file_id: int) -> str:
+    """Read the token base.html renders (created by the page's context processor)."""
+    html = client.get(f"/files/{file_id}/rename").text
+    return re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
+
+
+def test_post_without_token_is_403(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    resp = client.post(f"/files/{file_id}/rename", data={"new_name": "two.mp3"})
+    assert resp.status_code == STATUS
+    assert resp.json()["error"]["code"] == "INVALID_INPUT"
+    assert resp.json()["error"]["message"] == MESSAGE
+
+
+def test_post_with_wrong_token_is_403(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        data={"new_name": "two.mp3"},
+        headers={"X-CSRF-Token": "forged-token-value"},
+    )
+    assert resp.status_code == STATUS
+    assert resp.json()["error"]["message"] == MESSAGE
+
+
+def test_post_with_right_header_token_passes(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    token = _token(client, file_id)
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        data={"new_name": "two.mp3"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert resp.status_code == 200
+    assert "/confirm" in resp.text
+
+
+def test_post_with_right_form_field_token_passes(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    token = _token(client, file_id)
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        data={"new_name": "two.mp3", FIELD: token},
+    )
+    assert resp.status_code == 200
+
+
+def test_get_never_needs_the_token(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    resp = client.get(f"/files/{file_id}/rename")
+    assert resp.status_code == 200
+    # And the token is in the page for the next POST.
+    assert re.search(r'name="csrf-token" content="[^"]+"', resp.text) is not None
+
+
+def test_token_is_in_the_session_and_stable_across_pages(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    first = _token(client, file_id)
+    second = _token(client, file_id)
+    assert first == second
+    assert len(first) >= 16  # secrets.token_urlsafe(32)
+
+
+def test_csrf_403_html_accept_renders_page(tmp_path: Path) -> None:
+    client, file_id = _client(tmp_path)
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        data={"new_name": "two.mp3"},
+        headers={"Accept": "text/html"},
+    )
+    assert resp.status_code == STATUS
+    assert resp.headers["content-type"].startswith("text/html")
+    assert MESSAGE in resp.text
+
+
+def test_ensure_token_creates_stores_and_stays_stable() -> None:
+    """``ensure_token`` stores a >=16-char token under ``TOKEN_KEY`` and never
+    re-rolls it for the same session; a different session gets a different one."""
+    session: dict[str, str] = {}
+    first = ensure_token(session)
+    assert session[TOKEN_KEY] == first
+    assert len(first) >= 16  # secrets.token_urlsafe(32)
+    assert ensure_token(session) == first  # no re-roll for the same session
+    other: dict[str, str] = {}
+    assert ensure_token(other) != first  # per-session, not shared

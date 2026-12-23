@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
@@ -50,6 +51,15 @@ NOW = "2026-01-01T00:00:00Z"
 CONTENT = b"\x00track-one-audio-bytes\x00"
 REL = "artist/album/001-Song_1.mp3"
 TEST_PASSWORD = "test-password"
+
+
+def _token(client: TestClient, file_id: int) -> str:
+    """The session's CSRF token (P2-10): read the ``<meta>`` tag a page render
+    issues into the session (``base.html`` carries it on every page)."""
+    html = client.get(f"/files/{file_id}/rename").text
+    match = re.search(r'name="csrf-token" content="([^"]+)"', html)
+    assert match is not None
+    return match.group(1)
 
 
 def _open_conn(path: Path) -> sqlite3.Connection:
@@ -127,6 +137,9 @@ class Env:
         self.client = TestClient(self.app, base_url="http://127.0.0.1:8765")
         # Every route requires a session (organize_music-6tj.12).
         self.client.post("/login", data={"password": TEST_PASSWORD})
+        # Every mutation requires the per-session CSRF token (P2-10): the
+        # first page render issues it (a real browser has always got a page).
+        self.token = _token(self.client, self.file_id)
 
     def close(self) -> None:
         """Release the held lock, if any (the fd is unique to this test's state dir).
@@ -144,10 +157,13 @@ class Env:
     # -- request helpers ----------------------------------------------------
 
     def preview(self, new_name: str) -> TestClient.Response:
-        return self.client.post(f"/files/{self.file_id}/rename", data={"new_name": new_name})
+        data = {"new_name": new_name, "csrf_token": self.token}
+        return self.client.post(f"/files/{self.file_id}/rename", data=data)
 
     def confirm(self) -> TestClient.Response:
-        return self.client.post(f"/batches/{self.draft_batch_id()}/confirm")
+        return self.client.post(
+            f"/batches/{self.draft_batch_id()}/confirm", data={"csrf_token": self.token}
+        )
 
     # -- database helpers ----------------------------------------------------
 
@@ -351,7 +367,7 @@ def test_case_only_rename_commits(tmp_path: Path) -> None:
 
 def test_confirm_missing_batch_is_404(tmp_path: Path) -> None:
     env = Env(tmp_path)
-    resp = env.client.post("/batches/999/confirm")
+    resp = env.client.post("/batches/999/confirm", data={"csrf_token": env.token})
     assert resp.status_code == 404
 
 
@@ -379,9 +395,9 @@ def test_confirmation_is_one_shot(tmp_path: Path) -> None:
     env = Env(tmp_path)
     assert env.preview("001-Renamed.mp3").status_code == 200
     batch_id = env.draft_batch_id()
-    first = env.client.post(f"/batches/{batch_id}/confirm")
+    first = env.client.post(f"/batches/{batch_id}/confirm", data={"csrf_token": env.token})
     assert first.status_code == 200
-    second = env.client.post(f"/batches/{batch_id}/confirm")
+    second = env.client.post(f"/batches/{batch_id}/confirm", data={"csrf_token": env.token})
     assert second.status_code == 404
     # Exactly one op was ever copied into library.db.
     conn = _open_conn(env.db)
@@ -410,7 +426,7 @@ def test_confirm_when_run_move_raises_mid_move(tmp_path: Path) -> None:
 
     rename_confirm.run_move = boom
     try:
-        resp = env.client.post(f"/batches/{draft_batch_id}/confirm")
+        resp = env.client.post(f"/batches/{draft_batch_id}/confirm", data={"csrf_token": env.token})
     finally:
         rename_confirm.run_move = real_run_move
     assert resp.status_code == 200
@@ -448,7 +464,7 @@ def test_confirm_when_run_move_raises_before_any_step(tmp_path: Path) -> None:
 
     rename_confirm.run_move = boom
     try:
-        resp = env.client.post(f"/batches/{draft_batch_id}/confirm")
+        resp = env.client.post(f"/batches/{draft_batch_id}/confirm", data={"csrf_token": env.token})
     finally:
         rename_confirm.run_move = real_run_move
     assert resp.status_code == 200
@@ -480,7 +496,7 @@ def test_confirm_when_run_move_raises_counts_the_op_into_the_batch(tmp_path: Pat
 
     rename_confirm.run_move = boom
     try:
-        resp = env.client.post(f"/batches/{draft_batch_id}/confirm")
+        resp = env.client.post(f"/batches/{draft_batch_id}/confirm", data={"csrf_token": env.token})
     finally:
         rename_confirm.run_move = real_run_move
     assert resp.status_code == 200
@@ -561,18 +577,27 @@ def test_two_inprocess_confirms_concurrent_both_commit(tmp_path: Path) -> None:
         conn.commit()
         conn.close()
         assert env.preview("001-Renamed.mp3").status_code == 200
-        resp2 = env.client.post(f"/files/{file_id2}/rename", data={"new_name": "002-Renamed.mp3"})
+        resp2 = env.client.post(
+            f"/files/{file_id2}/rename",
+            data={"new_name": "002-Renamed.mp3", "csrf_token": env.token},
+        )
         assert resp2.status_code == 200
         dconn = _open_conn(env.state / "drafts.db")
         rows = dconn.execute("SELECT batch_id FROM batches ORDER BY batch_id").fetchall()
         dconn.close()
         first, second = [int(r["batch_id"]) for r in rows]
         # Two clients on two threads: the confirms are in flight at once.
+        # Each session gets its own token from its first page render (P2-10).
         client2 = TestClient(env.app, base_url="http://127.0.0.1:8765")
         client2.post("/login", data={"password": TEST_PASSWORD})
+        token2 = _token(client2, file_id2)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f1 = pool.submit(env.client.post, f"/batches/{first}/confirm")
-            f2 = pool.submit(client2.post, f"/batches/{second}/confirm")
+            f1 = pool.submit(
+                env.client.post, f"/batches/{first}/confirm", data={"csrf_token": env.token}
+            )
+            f2 = pool.submit(
+                client2.post, f"/batches/{second}/confirm", data={"csrf_token": token2}
+            )
             r1 = f1.result(timeout=30)
             r2 = f2.result(timeout=30)
         assert r1.status_code == 200

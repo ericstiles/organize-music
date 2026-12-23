@@ -4,6 +4,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {# PLAN §9.4 (P2-10): the per-session CSRF token (issued by the csrf
+       context processor); sent as the X-CSRF-Token header (htmx) or the
+       csrf_token form field (plain forms) with every mutation. #}
+    {% if csrf_token %}<meta name="csrf-token" content="{{ csrf_token }}" />{% endif %}
     <title>{% block title %}Library{% endblock %} &middot; organize-music</title>
     <link rel="stylesheet" href="/static/style.css" />
     <script src="/static/htmx.min.js" defer></script>
@@ -18,5 +22,33 @@
     <main>
       {% block content %}{% endblock %}
     </main>
+    <script>
+      // PLAN §9.4 (P2-10): send the per-session CSRF token with every
+      // mutation. As the X-CSRF-Token header for htmx requests, and as a
+      // hidden csrf_token field for plain HTML forms.
+      (function () {
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        if (!meta || !meta.content) {
+          return;
+        }
+        document.addEventListener('htmx:configRequest', function (e) {
+          e.detail.headers['X-CSRF-Token'] = meta.content;
+        });
+        document.addEventListener('submit', function (e) {
+          var form = e.target;
+          if (!(form instanceof HTMLFormElement)) {
+            return;
+          }
+          if (form.querySelector('input[name="csrf_token"]')) {
+            return;
+          }
+          var input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = 'csrf_token';
+          input.value = meta.content;
+          form.appendChild(input);
+        });
+      })();
+    </script>
   </body>
 </html>
