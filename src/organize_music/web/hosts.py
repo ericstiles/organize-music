@@ -34,8 +34,15 @@ _ORIGIN_MESSAGE = "cross-site request"
 
 
 def allowed_hosts(config: Config) -> frozenset[str]:
-    """The Host names the allowlist accepts: bind_host, loopback, extra_hosts."""
-    return frozenset({config.bind_host, *_LOOPBACK, *config.extra_hosts})
+    """The Host names the allowlist accepts: bind_host, loopback, extra_hosts.
+
+    The configured names pass through the same normalization as the request
+    Host (strip, lower-case, strip port and IPv6 brackets), so a non-canonical
+    entry (mixed case, bracketed IPv6) is not a dead entry
+    (organize_music-6tj.27).
+    """
+    configured = (config.bind_host, *config.extra_hosts)
+    return frozenset({*(h for h in map(_strip_port, configured) if h), *_LOOPBACK})
 
 
 def _header(scope: Scope, name: bytes) -> str | None:
