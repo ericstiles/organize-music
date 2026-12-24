@@ -276,6 +276,46 @@ def test_origin_port_rule(tmp_path: Path, bind_port: int, origin: str, expected:
     assert resp.status_code == expected
 
 
+def test_post_with_malformed_origin_port_403(tmp_path: Path) -> None:
+    """A POST whose Origin has a non-numeric port answers 403, not a 500.
+
+    ``urlsplit`` does not validate the port: reading ``.port`` on
+    ``http://127.0.0.1:notaport`` raises ``ValueError``. The parse failure is
+    refused with the documented 403 ``INVALID_INPUT`` "cross-site request",
+    never a 500 ``INTERNAL`` (organize_music-9g4).
+    """
+    client = TestClient(_app(tmp_path))
+    resp = client.post(
+        "/mutate", headers={"Host": _LOOPBACK, "Origin": "http://127.0.0.1:notaport"}
+    )
+    assert resp.status_code == 403
+    assert resp.json() == {
+        "ok": False,
+        "data": None,
+        "error": {"code": "INVALID_INPUT", "message": "cross-site request"},
+    }
+
+
+def test_post_with_out_of_range_origin_port_403(tmp_path: Path) -> None:
+    """A POST whose Origin has a numeric port out of range (``> 65535``)
+    answers 403, not a 500.
+
+    Pins the behaviour if the fix narrows the ``except``: a port that cannot
+    be an actual TCP port is refused like any other malformed Origin
+    (organize_music-9g4).
+    """
+    client = TestClient(_app(tmp_path))
+    resp = client.post(
+        "/mutate", headers={"Host": _LOOPBACK, "Origin": "http://127.0.0.1:99999999999"}
+    )
+    assert resp.status_code == 403
+    assert resp.json() == {
+        "ok": False,
+        "data": None,
+        "error": {"code": "INVALID_INPUT", "message": "cross-site request"},
+    }
+
+
 def test_unknown_host_html_accept_renders_page(tmp_path: Path) -> None:
     """``Accept: text/html`` gets the 400 error page, not the envelope."""
     client = TestClient(_app(tmp_path))
@@ -347,6 +387,28 @@ def test_create_app_extra_hosts(tmp_path: Path) -> None:
     client = TestClient(create_app(load_config(None, overrides=overrides)))
     resp = client.get("/healthz", headers={"Host": "music.example.lan"})
     assert resp.status_code == 200
+
+
+def test_create_app_malformed_origin_is_403(tmp_path: Path) -> None:
+    """The full app (real middleware order and error middleware): a POST whose
+    Origin has a non-numeric port answers the documented 403 ``INVALID_INPUT``
+    "cross-site request", not a 500 ``INTERNAL`` (organize_music-9g4)."""
+    client = _full_app(tmp_path)
+    resp = client.post(
+        "/login",
+        data={"password": "wrong"},
+        headers={
+            "Host": _LOOPBACK,
+            "Origin": "http://127.0.0.1:notaport",
+            "Accept": "application/json",
+        },
+    )
+    assert resp.status_code == 403
+    assert resp.json() == {
+        "ok": False,
+        "data": None,
+        "error": {"code": "INVALID_INPUT", "message": "cross-site request"},
+    }
 
 
 def test_config_type() -> None:
