@@ -68,10 +68,17 @@ def _origin_allowed(origin: str, hosts: frozenset[str], port: int) -> bool:
     """True when ``origin`` is ``http://<allowed-host>:<bind_port>``.
 
     A missing port in the Origin is only acceptable when the server itself is
-    on the default HTTP port 80; otherwise the bound port must be exact.
+    on the default HTTP port 80; otherwise the bound port must be exact. An
+    Origin whose port cannot be parsed (non-numeric or out of range) is
+    refused like any other malformed value.
     """
     try:
         parts = urllib.parse.urlsplit(origin)
+        # ``urlsplit`` does not validate the port: reading ``.port`` raises
+        # ``ValueError`` for a non-numeric or out-of-range value, so the cast
+        # happens inside this guard and any failure is refused like a
+        # malformed Origin (organize_music-9g4).
+        origin_port = parts.port
     except ValueError:
         return False
     if parts.scheme != "http" or parts.hostname is None:
@@ -82,9 +89,9 @@ def _origin_allowed(origin: str, hosts: frozenset[str], port: int) -> bool:
         return False
     if parts.hostname.lower() not in hosts:
         return False
-    if parts.port is None:
+    if origin_port is None:
         return port == 80
-    return parts.port == port
+    return origin_port == port
 
 
 class HostsMiddleware:
