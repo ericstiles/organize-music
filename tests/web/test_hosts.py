@@ -338,6 +338,38 @@ def test_config_defaults_and_override(tmp_path: Path) -> None:
     assert hosts.allowed_hosts(config) == frozenset({"127.0.0.1", "localhost", "music.example.lan"})
 
 
+def test_configured_host_mixed_case_is_normalized(tmp_path: Path) -> None:
+    """A configured host written in non-canonical case still matches its
+    requests (host names are case-insensitive, RFC 4343): the allowlist
+    normalizes the configured names the way it normalizes the request Host,
+    so a mixed-case entry is not a dead entry (organize_music-6tj.27)."""
+    client = TestClient(_app(tmp_path, extra_hosts=["Music.Example.LAN"]))
+    for host in ("music.example.lan", "Music.Example.Lan"):
+        resp = client.get("/ok", headers={"Host": host})
+        assert resp.status_code == 200, host
+        assert resp.json() == {"ok": True}
+    # Normalization must not widen the allowlist: a different host is still
+    # refused.
+    resp = client.get("/ok", headers={"Host": "evil.example"})
+    assert resp.status_code == 400
+    # The bind_host side of the allowlist is normalized the same way (the
+    # probe in the issue: ``bind_host="Pi-Five.LAN"`` matched no request).
+    client = TestClient(_app(tmp_path, bind_host="Pi-Five.LAN"))
+    resp = client.get("/ok", headers={"Host": "pi-five.lan"})
+    assert resp.status_code == 200
+
+
+def test_configured_host_bracketed_ipv6_is_normalized(tmp_path: Path) -> None:
+    """A configured extra host written as a bracketed IPv6 literal (the
+    conventional spelling) still matches its requests, bracketed or bare
+    (organize_music-6tj.27)."""
+    client = TestClient(_app(tmp_path, extra_hosts=["[::1]"]))
+    for host in ("[::1]", "::1"):
+        resp = client.get("/ok", headers={"Host": host})
+        assert resp.status_code == 200, host
+        assert resp.json() == {"ok": True}
+
+
 def test_create_app_installs_hosts(tmp_path: Path) -> None:
     """The real app: healthz and login work from allowed hosts; a foreign Host
     is refused before auth, and a foreign Origin on a POST is refused too."""
