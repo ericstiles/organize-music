@@ -26,12 +26,12 @@ from organize_music.models import FileRecord
 from organize_music.web.app import create_app
 from organize_music.web.auth_store import save_password
 from organize_music.web.csrf import (
-    CsrfMiddleware,
     FIELD,
     MAX_BODY,
     MESSAGE,
     STATUS,
     TOKEN_KEY,
+    CsrfMiddleware,
     ensure_token,
 )
 
