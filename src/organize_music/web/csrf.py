@@ -18,19 +18,20 @@ from __future__ import annotations
 
 import hmac
 import secrets
-import urllib.parse
 from collections.abc import MutableMapping
 from typing import Any
 
 from fastapi import FastAPI, Request
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from organize_music.errors import AppError, ErrorCode
+from organize_music.web.csrf_body import MAX_BODY, drain_body, form_token, replay_body
 from organize_music.web.presentation import answer, log_error, new_error_id
 
 __all__ = [
     "CsrfMiddleware",
     "FIELD",
+    "MAX_BODY",
     "MESSAGE",
     "STATUS",
     "TOKEN_KEY",
@@ -98,48 +99,6 @@ def _session_token(session: dict[str, Any] | None) -> str | None:
     return token if isinstance(token, str) else None
 
 
-async def _drain(receive: Receive) -> list[Message]:
-    """Read the request body to completion; return the raw messages."""
-    messages: list[Message] = []
-    while True:
-        message = await receive()
-        messages.append(message)
-        if message.get("type") == "http.disconnect" or not message.get("more_body", False):
-            break
-    return messages
-
-
-def _replay(messages: list[Message]) -> Receive:
-    """A ``receive`` re-sending the captured messages, so the inner app's
-    ``Request.body()``/``form()`` reads them again; when exhausted, a
-    disconnect (the ASGI end-of-stream signal)."""
-    queue = list(messages)
-
-    async def receive() -> Message:
-        if queue:
-            return queue.pop(0)
-        return {"type": "http.disconnect"}
-
-    return receive
-
-
-def _form_token(body: bytes, content_type: str | None) -> str | None:
-    """The ``csrf_token`` field of a urlencoded body, or ``None``.
-
-    Only ``application/x-www-form-urlencoded`` bodies are parsed (the forms
-    ``base.html`` enhances submit that way): any other content type must
-    present the token in the header, so an unparseable body fails closed. A
-    missing header is treated as urlencoded (a form without one).
-    """
-    if content_type is not None and not content_type.lower().startswith(
-        "application/x-www-form-urlencoded"
-    ):
-        return None
-    params = urllib.parse.parse_qsl(body.decode("utf-8", errors="replace"))
-    values = [value for key, value in params if key == FIELD]
-    return values[0] if values else None
-
-
 async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
     """Answer 403 ``INVALID_INPUT`` (PLAN §8) and log it with an error id."""
     error_id = new_error_id()
@@ -156,9 +115,9 @@ class CsrfMiddleware:
     ``scope["session"]`` is loaded when the token is checked. A request
     presents the token in the ``X-CSRF-Token`` header (fast path: the body
     is never read) or, when the header is missing or wrong, in the
-    ``csrf_token`` field of its urlencoded body (drained, checked, then
-    replayed for the inner app). Anything else is refused with 403 and
-    logged (PLAN §8).
+    ``csrf_token`` field of its urlencoded body (drained, capped at
+    :data:`MAX_BODY`, checked, then replayed for the inner app). Anything
+    else is refused with 403 and logged (PLAN §8).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -180,10 +139,15 @@ class CsrfMiddleware:
             # render issues it): refuse without reading the body.
             await _refuse(scope, receive, send)
             return
-        messages = await _drain(receive)
+        messages, overflowed = await drain_body(receive)
+        if overflowed:
+            # Over the cap (``MAX_BODY``): refuse without parsing
+            # (organize_music-ex1).
+            await _refuse(scope, receive, send)
+            return
         body = b"".join(m.get("body", b"") for m in messages if m.get("type") == "http.request")
-        if _matches(expected, _form_token(body, _header(scope, b"content-type"))):
-            scope["receive"] = _replay(messages)
+        if _matches(expected, form_token(body, _header(scope, b"content-type"), FIELD)):
+            scope["receive"] = replay_body(messages)
             await self.app(scope, scope["receive"], send)
             return
         await _refuse(scope, receive, send)
