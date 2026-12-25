@@ -1,0 +1,33 @@
+{# One job row (P2-12). Included by jobs.html and returned alone as the htmx
+   partial GET /jobs/{id} (hx-swap="outerHTML"). A not-finished row carries a
+   load trigger with a 2 s delay: each poll re-renders the row, the load
+   event fires again, and the polling stops when a finished row comes back
+   without the trigger (PLAN §9.2: htmx polls every 2 s while running). #}
+<tr id="job-{{ job.job_id }}" class="job job-{{ job.state }}"
+    {% if job.state in ('queued','running','paused') %}
+    hx-get="/jobs/{{ job.job_id }}"
+    hx-trigger="load delay:2s"
+    hx-target="this"
+    hx-swap="outerHTML"
+    {% endif %}>
+  <td>{{ job.job_id }}</td>
+  <td>{{ job.kind }}</td>
+  <td class="job-state">{{ job.state }}{% if job.cancel_requested %} (cancel requested){% endif %}{% if job.error_code %} ({{ job.error_code }}){% endif %}</td>
+  <td class="job-progress">
+    {% if job.progress_total %}
+    {# Clamp to 100 (Jinja's environment exposes no min()); progress_done
+       never goes negative, so overflow is the only case. #}
+    {% set raw = job.progress_done * 100 // job.progress_total %}
+    {% set pct = raw if raw < 100 else 100 %}
+    <span class="progress"><span class="progress-fill" style="width: {{ pct }}%"></span></span>
+    <span class="progress-text">{{ job.progress_done }} / {{ job.progress_total }}</span>
+    {% else %}
+    <span class="progress-text">{{ job.progress_done }} done</span>
+    {% endif %}
+  </td>
+  <td>
+    {% if job.state in ('queued','running','paused') %}
+    <button type="button" hx-post="/jobs/{{ job.job_id }}/cancel" hx-swap="none">Cancel</button>
+    {% endif %}
+  </td>
+</tr>
