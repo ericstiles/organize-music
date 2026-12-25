@@ -21,6 +21,7 @@ from typing import Any
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from pydantic import ValidationError as PydanticValidationError
 from starlette.templating import Jinja2Templates
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -127,7 +128,9 @@ def _field_message(err: Mapping[str, Any]) -> str:
     return f"{location}: {text}" if location else text
 
 
-def validation_messages(exc: RequestValidationError) -> str:
+def validation_messages(
+    exc: RequestValidationError | PydanticValidationError,
+) -> str:
     """The request's validation errors as one ``"; "``-separated message."""
     return "; ".join(_field_message(err) for err in exc.errors())
 

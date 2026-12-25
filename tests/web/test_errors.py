@@ -22,9 +22,9 @@ import re
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from starlette.templating import Jinja2Templates
 
 from organize_music.config import load_config
@@ -41,6 +41,24 @@ _ERROR_ID = r"Internal error #[0-9a-f]{8}"
 
 class _Item(BaseModel):
     name: str
+
+
+class _Checked(BaseModel):
+    """A model whose ``field_validator`` runs only at model construction.
+
+    FastAPI validates each field of a model dependency individually
+    (constraints, enums) but the model's own validators run when the model
+    is built, so their failure escapes as a raw ``pydantic.ValidationError``.
+    """
+
+    name: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _checked(cls, value: str | None) -> str | None:
+        if value is not None and value != "ok":
+            raise ValueError(f"invalid name: {value!r}")
+        return value
 
 
 def _bare_app() -> FastAPI:
@@ -63,6 +81,10 @@ def _bare_app() -> FastAPI:
 
     @app.post("/validate")
     def validate(item: _Item) -> dict:
+        return {"name": item.name}
+
+    @app.get("/check")
+    def check(item: _Checked = Depends()) -> dict:
         return {"name": item.name}
 
     return app
@@ -180,6 +202,45 @@ def test_validation_error_returns_422_invalid_input(client: TestClient) -> None:
     assert body["error"]["code"] == "INVALID_INPUT"
     assert "name" in body["error"]["message"]
     assert "Field required" in body["error"]["message"]
+
+
+def test_model_dependency_field_validator_is_422_not_500(
+    client: TestClient,
+) -> None:
+    """A ``field_validator`` failure in a model dependency is a 422, not a 500.
+
+    FastAPI validates each query field of a model dependency on its own, but
+    the model's validators run only when the model is built; their failure
+    escapes as a raw ``pydantic.ValidationError`` and must still answer
+    422 ``INVALID_INPUT`` (PLAN §8), not the 500 catch-all.
+    """
+    resp = client.get("/check?name=bogus")
+    assert resp.status_code == 422
+    assert resp.headers["content-type"].startswith("application/json")
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "INVALID_INPUT"
+    assert "name" in body["error"]["message"]
+    assert "bogus" in body["error"]["message"]
+    # A valid value passes through to the handler.
+    assert client.get("/check?name=ok").json() == {"name": "ok"}
+
+
+@pytest.mark.parametrize(
+    ("accept", "content_type"),
+    [(None, "application/json"), ("text/html", "text/html")],
+)
+def test_model_dependency_field_validator_follows_accept(
+    accept: str | None, content_type: str
+) -> None:
+    """The escaped 422 gets the JSON envelope or the HTML error page, like every other 422."""
+    headers = None if accept is None else {"Accept": accept}
+    client = TestClient(_bare_app(), raise_server_exceptions=False)
+    resp = client.get("/check?name=bogus", headers=headers)
+    assert resp.status_code == 422
+    assert resp.headers["content-type"].startswith(content_type)
+    assert "bogus" in resp.text
+    assert "Traceback" not in resp.text
 
 
 @pytest.mark.parametrize(

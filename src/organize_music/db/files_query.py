@@ -24,12 +24,14 @@ from organize_music.paths import path_key
 # The page-size cap from PLAN §9.2 (``size`` <= 200); ``limit`` is clamped to it.
 _MAX_LIMIT = 200
 
-# The fixed set ``status`` may take (the CHECK constraint on files.status).
-_STATUSES = frozenset({"present", "missing", "changed", "gone"})
+# The fixed set ``status`` may take (the CHECK constraint on files.status);
+# the web layer validates the same set (web/files_page.py).
+STATUSES = frozenset({"present", "missing", "changed", "gone"})
 
 # The fixed set of metadata fields ``missing_field`` may name; the filter is
 # always the literal 'missing' of the matching ``*_src`` provenance column.
-_MISSING_FIELDS = {
+# The web layer validates the same set (web/files_page.py).
+MISSING_FIELDS = {
     "artist": "artist_src",
     "album_artist": "album_artist_src",
     "album": "album_src",
@@ -74,9 +76,9 @@ class FileQuery:
     q: str | None = None
 
     def __post_init__(self) -> None:
-        if self.status is not None and self.status not in _STATUSES:
+        if self.status is not None and self.status not in STATUSES:
             raise ValueError(f"invalid status: {self.status!r}")
-        if self.missing_field is not None and self.missing_field not in _MISSING_FIELDS:
+        if self.missing_field is not None and self.missing_field not in MISSING_FIELDS:
             raise ValueError(f"invalid missing_field: {self.missing_field!r}")
 
 
@@ -125,7 +127,7 @@ def _where(fq: FileQuery) -> tuple[str, list[object]]:
         clauses.append("ext = ?")
         params.append(fq.ext)
     if fq.missing_field is not None:
-        clauses.append(f"{_MISSING_FIELDS[fq.missing_field]} = 'missing'")
+        clauses.append(f"{MISSING_FIELDS[fq.missing_field]} = 'missing'")
     if fq.folder is not None:
         clauses.append("path_key LIKE ? ESCAPE '\\'")
         params.append(_folder_pattern(fq.folder))
@@ -156,7 +158,8 @@ def _folder_pattern(folder: str) -> str:
 # The columns FileRow projects, in dataclass order (so a row maps positionally).
 _SELECT = (
     "SELECT file_id, path, path_key, last_path, status, kind, size, mtime_ns, "
-    "ext, row_version, artist, album, title, track_number, audio_hash FROM files"
+    "ext, row_version, artist, album, title, track_number, audio_hash, "
+    "updated_at FROM files"
 )
 
 
@@ -178,4 +181,5 @@ def _to_row(row: sqlite3.Row) -> FileRow:
         title=row["title"],
         track_number=row["track_number"],
         audio_hash=row["audio_hash"],
+        updated_at=row["updated_at"],
     )

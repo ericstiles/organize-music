@@ -3,42 +3,55 @@
 {% block content %}
 <section class="files">
   <h2>Files &middot; page {{ page }} of {{ pages }}</h2>
+
+  {# Filter bar (P2-11): a GET form, so the filter state lives in the URL. #}
+  <form method="get" action="/files" class="filter-bar">
+    <input type="search" name="q" value="{{ filters.q or '' }}"
+           placeholder="Search path, artist, album, title" />
+    <select name="status">
+      <option value="">Any status</option>
+      {% for s in status_options %}
+      <option value="{{ s }}" {% if filters.status == s %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="ext" value="{{ filters.ext or '' }}" placeholder="ext" />
+    <select name="missing_field">
+      <option value="">Any missing field</option>
+      {% for f in missing_field_options %}
+      <option value="{{ f }}" {% if filters.missing_field == f %}selected{% endif %}>{{ f }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="folder" value="{{ filters.folder or '' }}" placeholder="folder prefix" />
+    <select name="size">
+      {% for n in (50, 100, 200) %}
+      <option value="{{ n }}" {% if filters.size == n %}selected{% endif %}>{{ n }} / page</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Apply</button>
+    <a class="reset" href="/files">Reset</a>
+  </form>
+
+  <p class="count">{{ total }} files</p>
+
+  {# Row selection (P2-11): the controls are here; submitting a selection
+     (POST /selections) is P4-3, and the actions menu is P4-6. #}
+  <form class="selection">
+    <label class="select-all">
+      <input type="checkbox" name="select_all" />
+      Select all {{ total }} matching
+    </label>
+    {% include "_files_table.html" %}
+  </form>
+
+  {# Pager: a GET form carrying every current filter as hidden inputs; the
+     buttons supply the page. #}
   <form method="get" action="/files" class="pager">
+    {% for k, v in filters.pager_params().items() %}
+    <input type="hidden" name="{{ k }}" value="{{ v }}" />
+    {% endfor %}
     <button type="submit" name="page" value="{{ page - 1 }}" {% if page <= 1 %}disabled{% endif %}>Prev</button>
-    <span>Page {{ page }}</span>
+    <span>Page {{ page }} of {{ pages }}</span>
     <button type="submit" name="page" value="{{ page + 1 }}" {% if page >= pages %}disabled{% endif %}>Next</button>
   </form>
-  <table class="files">
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Path</th>
-        <th>Artist</th>
-        <th>Album</th>
-        <th>Title</th>
-        <th>Size</th>
-        <th>Status</th>
-        <th>Kind</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr data-file-id="{{ row.file_id }}">
-        <td>{{ row.file_id }}</td>
-        <td class="path">{{ row.path or row.last_path }}</td>
-        <td>{{ row.artist or "—" }}</td>
-        <td>{{ row.album or "—" }}</td>
-        <td class="title">{{ row.title or "—" }}</td>
-        <td>{{ row.size }}</td>
-        <td>{{ row.status }}</td>
-        <td>{{ row.kind }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% if not rows %}
-  <p class="empty">No files in the library. Run the scan to populate it.</p>
-  {% endif %}
-  <p class="count">{{ total }} files</p>
 </section>
 {% endblock %}

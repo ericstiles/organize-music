@@ -1,0 +1,43 @@
+{# GET /files HTMX partial (P2-11): the library table alone, no base layout.
+   The swap target for the sortable headers (hx-target="#files-table"); a
+   plain <a href> works without JS. Row checkboxes belong to the selection
+   form that wraps this include on the full page; submitting a selection is
+   P4-3 (POST /selections). #}
+<table id="files-table" class="files">
+  <thead>
+    <tr>
+      <th></th>
+      <th>#</th>
+      {% for key, label in [('path_key', 'Path'), ('artist', 'Artist'), ('album', 'Album'), ('title', 'Title'), ('track_number', 'Track'), ('size', 'Size'), ('updated_at', 'Updated')] %}
+      <th class="sort">
+        {% set next_dir = 'desc' if filters.sort == key and filters.dir == 'asc' else 'asc' %}
+        <a class="sort-link{% if filters.sort == key %} active{% if filters.dir == 'desc' %} desc{% endif %}{% endif %}"
+           href="{{ filters.url(sort=key, dir=next_dir) }}"
+           hx-get="{{ filters.url(sort=key, dir=next_dir) }}"
+           hx-target="#files-table">{{ label }}</a>
+      </th>
+      {% endfor %}
+      <th>Status</th>
+      <th>Kind</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr data-file-id="{{ row.file_id }}">
+      <td><input type="checkbox" name="selected" value="{{ row.file_id }}" /></td>
+      <td>{{ row.file_id }}</td>
+      <td class="path">{{ row.path or row.last_path }}</td>
+      <td>{{ row.artist or "—" }}</td>
+      <td>{{ row.album or "—" }}</td>
+      <td class="title">{{ row.title or "—" }}</td>
+      <td>{{ row.track_number or "—" }}</td>
+      <td>{{ row.size }}</td>
+      <td class="updated">{{ row.updated_at or "—" }}</td>
+      <td>{{ row.status }}</td>
+      <td>{{ row.kind }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="11" class="empty">No files.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
