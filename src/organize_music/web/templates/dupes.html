@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Duplicates{% endblock %}
+{% block content %}
+{# Duplicates page (PLAN §9.3 screen 7, P3-6): 20 groups per page, biggest
+   reclaimable first. The summary header covers ALL duplicate groups; the
+   groups below are only this page. No keeper choice or quarantine (Phase 9). #}
+<section class="dupes">
+  <h2>Duplicates</h2>
+  <p class="summary">
+    {{ groups_total }} groups &middot; {{ extra_copies }} extra copies &middot; {{ reclaim_gb }} GB reclaimable
+  </p>
+  {% if groups %}
+  {% for group in groups %}
+  <div class="dupe-group" data-hash="{{ group.audio_hash }}">
+    <h3>
+      {{ group.hash_kind }} &middot; {{ group.copies }} copies
+      &middot; {{ group.total_size }} bytes
+      &middot; {{ group.reclaimable }} reclaimable
+    </h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Path</th>
+          <th>Size</th>
+          <th>Bitrate</th>
+          <th>Artist</th>
+          <th>Title</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in group.members %}
+        <tr data-file-id="{{ m.file_id }}">
+          <td class="path"><a href="/files/{{ m.file_id }}">{{ m.path or m.last_path }}</a></td>
+          <td>{{ m.size }}</td>
+          <td>{{ bitrates.get(m.file_id) or "—" }}</td>
+          <td>{{ m.artist or "—" }}</td>
+          <td class="title">{{ m.title or "—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="empty">No duplicate groups.</p>
+  {% endif %}
+
+  {# Pager: a GET form; the buttons supply the page. #}
+  <form method="get" action="/dupes" class="pager">
+    <button type="submit" name="page" value="{{ page - 1 }}" {% if page <= 1 %}disabled{% endif %}>Prev</button>
+    <span>Page {{ page }} of {{ pages }}</span>
+    <button type="submit" name="page" value="{{ page + 1 }}" {% if page >= pages %}disabled{% endif %}>Next</button>
+  </form>
+</section>
+{% endblock %}
