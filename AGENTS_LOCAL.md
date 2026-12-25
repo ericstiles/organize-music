@@ -61,23 +61,35 @@ Hard limits.
 
 ## Guardrails from CLAUDE.md that reviewers check
 
-- Python files follow the ratcheting limit in "File limit" below (new file at most
-  200 lines, hard cap 300); split into a helper module instead.
+- Python files follow the ratcheting limit defined in the "File limit" block
+  below; split into a helper module instead.
 - Type hints on every function signature.
 - Any filesystem mutation (move, delete, rename) supports `--dry-run`.
 
 ## File limit
 
-`hermes-file-limit` checks the files matched by the globs in the block below. It
-runs after the quality gate in `hermes-run` and as a check in `hermes-review`.
+`hermes-file-limit` checks the files matched by the globs in the first block
+below. It runs after the quality gate in `hermes-run` and as a check in
+`hermes-review`. The second block is the settings; this section is the only
+place in the repo that states a size number, and `load` in
+`scripts/file_limit_config.py` is the machine reader of it (`cap` is
+enforced by `scripts/check_repo_rules.py` in CI).
 
 ```
 src/**/*.py
 ```
 
-- A new file: at most 200 lines.
-- An existing file: at most the larger of +10% and +15 lines of its size on
+```
+new_max = 200
+cap = 300
+growth_pct = 10
+growth_min = 15
+```
+
+- `new_max`: the most lines a new file may have.
+- `growth_pct` and `growth_min`: an existing file may grow by at most the
+  larger of `growth_pct` percent and `growth_min` lines of its size on
   `origin/main`.
-- Nothing goes past 300 lines. A file already over 300 may shrink, not grow.
+- `cap`: nothing goes past it. A file already over may shrink, not grow.
 - The failure message names the exact maximum allowed. Split into a helper
   module when a change would pass it.

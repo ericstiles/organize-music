@@ -1,9 +1,10 @@
 """Tests for scripts/check_repo_rules.py (organize_music-c6s).
 
 The script enforces the CLAUDE.md guardrails mechanically: every ``*.py``
-under ``src/`` is at most 200 lines, and every ``*.md`` in the repo (outside
-``.venv/``, ``.git/``, ``node_modules/`` and ``docs/reviews/``) is named
-``UPPERCASE_WITH_UNDERSCORES.md``.
+under ``src/`` is at most the ``cap`` from the File limit settings block of
+``AGENTS_LOCAL.md`` (read by ``scripts/file_limit_config.py``), and every
+``*.md`` in the repo (outside ``.venv/``, ``.git/``, ``node_modules/`` and
+``docs/reviews/``) is named ``UPPERCASE_WITH_UNDERSCORES.md``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "check_repo_rules.py"
+
+SETTINGS_TEMPLATE = "```\nnew_max = 200\ncap = {cap}\ngrowth_pct = 10\ngrowth_min = 15\n```\n"
 
 
 def run_checker(root: Path) -> subprocess.CompletedProcess[str]:
@@ -31,21 +34,44 @@ def write_lines(path: Path, count: int) -> None:
     path.write_text("".join(f"x = {i}\n" for i in range(count)))
 
 
-def test_src_file_over_200_lines_is_reported(tmp_path: Path) -> None:
-    write_lines(tmp_path / "src" / "mod.py", 201)
+def write_agents_local(root: Path, cap: int = 300) -> None:
+    """Write a minimal AGENTS_LOCAL.md with the File limit settings block."""
+    (root / "AGENTS_LOCAL.md").write_text(
+        "# rules\n\n## File limit\n\n```\nsrc/**/*.py\n```\n\n" + SETTINGS_TEMPLATE.format(cap=cap),
+        encoding="utf-8",
+    )
+
+
+def test_src_file_over_cap_is_reported(tmp_path: Path) -> None:
+    write_agents_local(tmp_path, cap=300)
+    write_lines(tmp_path / "src" / "mod.py", 301)
     result = run_checker(tmp_path)
     assert result.returncode == 1
     assert "src/mod.py" in result.stdout
 
 
-def test_src_file_of_200_lines_passes(tmp_path: Path) -> None:
-    write_lines(tmp_path / "src" / "mod.py", 200)
+def test_src_file_at_cap_passes(tmp_path: Path) -> None:
+    write_agents_local(tmp_path, cap=300)
+    write_lines(tmp_path / "src" / "mod.py", 300)
+    result = run_checker(tmp_path)
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_cap_comes_from_agents_local(tmp_path: Path) -> None:
+    write_agents_local(tmp_path, cap=250)
+    write_lines(tmp_path / "src" / "mod.py", 251)
+    result = run_checker(tmp_path)
+    assert result.returncode == 1
+    assert "src/mod.py" in result.stdout
+    write_lines(tmp_path / "src" / "mod.py", 250)
     result = run_checker(tmp_path)
     assert result.returncode == 0
     assert result.stdout == ""
 
 
 def test_lowercase_markdown_name_is_reported(tmp_path: Path) -> None:
+    write_agents_local(tmp_path)
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "notes.md").write_text("hi\n")
     result = run_checker(tmp_path)
@@ -54,6 +80,7 @@ def test_lowercase_markdown_name_is_reported(tmp_path: Path) -> None:
 
 
 def test_hyphenated_markdown_name_is_reported(tmp_path: Path) -> None:
+    write_agents_local(tmp_path)
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "my-file.md").write_text("hi\n")
     result = run_checker(tmp_path)
@@ -62,6 +89,7 @@ def test_hyphenated_markdown_name_is_reported(tmp_path: Path) -> None:
 
 
 def test_docs_reviews_and_venv_are_exempt(tmp_path: Path) -> None:
+    write_agents_local(tmp_path)
     reviews = tmp_path / "docs" / "reviews"
     reviews.mkdir(parents=True)
     (reviews / "organize_music-b8p.27.md").write_text("review\n")
@@ -78,6 +106,7 @@ def test_docs_reviews_and_venv_are_exempt(tmp_path: Path) -> None:
 
 
 def test_clean_tree_exits_zero(tmp_path: Path) -> None:
+    write_agents_local(tmp_path)
     (tmp_path / "README.md").write_text("# repo\n")
     docs = tmp_path / "docs"
     docs.mkdir()
