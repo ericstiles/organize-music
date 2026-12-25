@@ -124,3 +124,39 @@ td.path {
 .empty {
   color: var(--muted);
 }
+
+.jobs-actions button {
+  padding: 0.25rem 0.75rem;
+}
+
+.job-state {
+  font-size: 0.9rem;
+}
+
+.progress {
+  display: inline-block;
+  width: 8rem;
+  height: 0.5rem;
+  background: #eee;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+tr.job-failed .progress-fill,
+tr.job-cancelled .progress-fill {
+  background: var(--muted);
+}
+
+.progress-text {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin-left: 0.5rem;
+}

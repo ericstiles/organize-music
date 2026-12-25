@@ -27,7 +27,15 @@ from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
 from organize_music.jobs import JobWorker, app_lifespan, utcnow
 from organize_music.mount import is_mount_point
-from organize_music.web import auth, csrf, hosts, routes_files, routes_rename_one
+from organize_music.scan.scan_job import scan_handler
+from organize_music.web import (
+    auth,
+    csrf,
+    hosts,
+    routes_files,
+    routes_jobs,
+    routes_rename_one,
+)
 from organize_music.web.errors import install_handlers
 
 # library.db lives beside the rest of the state (backups, the writer lock, ...).
@@ -46,12 +54,17 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     the per-request write connection simply writes directly. The single job
     worker (WEB_UI_PLAN.md §6.4 "One writer") also starts with the app: one
     daemon thread owns the only write connection and claims queued jobs,
-    and stops on shutdown; no job handlers are registered yet (scan, hash
-    and batch arrive in later phases). Every application error is answered
+    and stops on shutdown; the ``scan`` handler is registered on it
+    (P2-12) — hash and batch arrive in later phases. Every application
+    error is answered
     with its PLAN §8 status and the JSON envelope, or the error page when
     the client prefers HTML (organize_music-6tj.20, organize_music-6tj.22).
     """
-    worker = JobWorker(db_path=config.state_dir / _DB_NAME, handlers={}, clock=utcnow)
+    worker = JobWorker(
+        db_path=config.state_dir / _DB_NAME,
+        handlers={"scan": lambda ctx: scan_handler(ctx, config)},
+        clock=utcnow,
+    )
 
     def lifespan(app: FastAPI) -> AbstractAsyncContextManager[None]:
         """Start this worker with the app; stop it on shutdown (PLAN §6.4).
@@ -97,10 +110,11 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     # Every route except /login, /healthz and /static requires a session.
     protected = [Depends(auth.require_login)]
     app.include_router(routes_files.router, dependencies=protected)
+    app.include_router(routes_jobs.router, dependencies=protected)
     app.include_router(routes_rename_one.router, dependencies=protected)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
     app.add_api_route("/healthz", _healthz, methods=["GET"])
-    app.state.job_worker = worker  # for the jobs routes to come (P2-4, P2-8)
+    app.state.job_worker = worker  # running worker (the routes read jobs themselves)
     install_handlers(app)
     return app
 

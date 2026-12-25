@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block content %}
+<section class="jobs">
+  <h2>Jobs</h2>
+
+  {# Enqueue a scan (POST /jobs/scan: a 202 JSON, or 409 when a scan is
+     already queued or running). The JSON answer is not swapped in
+     (hx-swap="none"); the script below reloads the page on success so the
+     new row and its polling show up. #}
+  <p class="jobs-actions">
+    <button type="button" hx-post="/jobs/scan" hx-swap="none">Run scan</button>
+  </p>
+
+  <table class="files">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Kind</th>
+        <th>State</th>
+        <th>Progress</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="job-list">
+      {% for job in jobs %}
+      {% include "_job_row.html" %}
+      {% else %}
+      <tr><td colspan="5" class="empty">No jobs yet. Run a scan to start one.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <script>
+    // A job POST answers JSON (a 202 enqueue, or an error envelope): the
+    // page reloads on success so the new row (and its polling) shows up. A
+    // failed request leaves the page as is; live rows keep polling their
+    // state every 2 s regardless.
+    document.body.addEventListener('htmx:afterRequest', function (e) {
+      var xhr = e.detail.xhr;
+      var path = e.detail.requestPath;
+      if (xhr && xhr.status >= 200 && xhr.status < 300 &&
+          (path === '/jobs/scan' || path.indexOf('/cancel') !== -1)) {
+        window.location.reload();
+      }
+    });
+  </script>
+</section>
+{% endblock %}
