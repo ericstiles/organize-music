@@ -9,6 +9,7 @@ under ``src/`` is at most the ``cap`` from the File limit settings block of
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -121,3 +122,28 @@ def test_repo_itself_passes() -> None:
     result = run_checker(REPO_ROOT)
     assert result.returncode == 0, result.stdout
     assert result.stdout == ""
+
+
+PROSE_FILES = (
+    "CLAUDE.md",
+    "AGENTS_LOCAL.md",
+    "scripts/check_repo_rules.py",
+    "tests/test_file_length.py",
+)
+
+
+def test_no_file_size_number_outside_the_settings_block() -> None:
+    # organize_music-p7m acceptance criterion, run verbatim:
+    # grep -rnE '\b(200|300)\b.*lines' against the four files in scope must
+    # find nothing — the File limit settings block of AGENTS_LOCAL.md is the
+    # only place in the repo that states a size number.
+    offenders = []
+    for name in PROSE_FILES:
+        path = REPO_ROOT / name
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"\b(200|300)\b.*lines", line):
+                offenders.append(f"{name}:{line_no}: {line.strip()}")
+    assert not offenders, (
+        "file-size number stated outside the settings block:\n"
+        + "\n".join(offenders)
+    )
