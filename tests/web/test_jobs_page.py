@@ -4,10 +4,11 @@
 bar; ``GET /jobs/{id}`` returns the row fragment alone, polled by htmx every
 2 s while the job is not finished. ``POST /jobs/{id}/cancel`` sets the job's
 cancel flag (the worker checks it between files); ``POST /jobs/scan``
-enqueues a ``scan`` job, refusing 409 when a scan is already queued or
-running. ``create_app`` registers ``scan_handler`` on the single job worker
-(PLAN §6.4), so an enqueued scan really runs. Every POST requires the
-per-session CSRF token (P2-10).
+enqueues a ``scan`` job and ``POST /jobs/hash`` enqueues a ``hash`` job,
+each refusing 409 when one of the kind is already queued or running.
+``create_app`` registers ``scan_handler`` and ``hash_handler`` on the single
+job worker (PLAN §6.4), so an enqueued job really runs. Every POST requires
+the per-session CSRF token (P2-10).
 """
 
 from __future__ import annotations
@@ -290,6 +291,68 @@ def test_post_scan_without_db_is_503(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# POST /jobs/hash
+# ---------------------------------------------------------------------------
+
+
+def test_post_hash_creates_queued_job(tmp_path: Path) -> None:
+    c = client(tmp_path)
+    tok = token(c)
+    resp = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert resp.status_code == 202
+    job_id = resp.json()["data"]["job_id"]
+    row = job_row(tmp_path / "library.db", job_id)
+    assert row["kind"] == "hash"
+    assert row["state"] == "queued"
+    assert row["cancel_requested"] == 0
+
+
+def test_post_hash_second_is_409(tmp_path: Path) -> None:
+    c = client(tmp_path)
+    tok = token(c)
+    first = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert first.status_code == 202
+    second = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "JOB_CONFLICT"
+
+
+def test_post_hash_refuses_running_hash(tmp_path: Path) -> None:
+    c = client(tmp_path)
+    make_job(tmp_path, kind="hash", state="running")
+    tok = token(c)
+    resp = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "JOB_CONFLICT"
+
+
+def test_post_hash_refuses_paused_hash(tmp_path: Path) -> None:
+    """A paused hash is requeued by the worker and will run again: 409 too."""
+    c = client(tmp_path)
+    make_job(tmp_path, kind="hash", state="paused")
+    tok = token(c)
+    resp = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert resp.status_code == 409
+
+
+def test_post_hash_after_finished_hash_is_202(tmp_path: Path) -> None:
+    c = client(tmp_path)
+    make_job(tmp_path, kind="hash", state="succeeded")
+    tok = token(c)
+    resp = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert resp.status_code == 202
+
+
+def test_post_hash_without_db_is_503(tmp_path: Path) -> None:
+    c = bare_client(tmp_path)
+    tok = token(c)  # the 503 page still renders the token meta
+    db = tmp_path / "library.db"
+    resp = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+    assert resp.status_code == 503
+    assert not db.exists()  # refusing must not create the database
+
+
+# ---------------------------------------------------------------------------
 # POST /jobs/{id}/cancel
 # ---------------------------------------------------------------------------
 
@@ -399,3 +462,56 @@ def test_enqueued_scan_runs_via_worker(tmp_path: Path) -> None:
                 break
             time.sleep(0.1)
     assert final == "succeeded"
+
+
+def test_enqueued_hash_runs_via_worker(tmp_path: Path) -> None:
+    """The app registers ``hash_handler`` on the single job worker (P3-4):
+    a scan seeds the rows, then an enqueued ``hash`` job runs and stamps
+    the files' ``audio_hash`` and validity stamp (PLAN C3)."""
+    root = tmp_path / "library"
+    track = root / "a" / "one.mp3"
+    track.parent.mkdir(parents=True)
+    shutil.copyfile(SILENCE_MP3, track)
+    state = tmp_path / "state"
+    state.mkdir()
+    db = state / "library.db"
+    conn = open_conn(db)
+    migrate(conn, db, state / "backups", NOW)
+    conn.close()
+    save_password(state, PASSWORD)
+    overrides = {"library": root, "library_mount": root, "state_dir": state}
+    app = create_app(load_config(None, overrides=overrides))
+
+    def wait_terminal(c: TestClient, job_id: int) -> str:
+        deadline = time.monotonic() + 15
+        final: str | None = None
+        while time.monotonic() < deadline:
+            conn = open_conn(db)
+            final = conn.execute("SELECT state FROM jobs WHERE job_id = ?", (job_id,)).fetchone()[0]
+            conn.close()
+            if final in ("succeeded", "failed", "cancelled"):
+                return final
+            time.sleep(0.1)
+        return final or "timeout"
+
+    with TestClient(app, base_url=BASE_URL) as c:  # lifespan: worker starts
+        c.post("/login", data={"password": PASSWORD})
+        tok = re.search(r'name="csrf-token" content="([^"]+)"', c.get("/jobs").text).group(1)
+        resp = c.post("/jobs/scan", headers={"X-CSRF-Token": tok})
+        assert resp.status_code == 202
+        assert wait_terminal(c, resp.json()["data"]["job_id"]) == "succeeded"
+        resp = c.post("/jobs/hash", headers={"X-CSRF-Token": tok})
+        assert resp.status_code == 202
+        final = wait_terminal(c, resp.json()["data"]["job_id"])
+        conn = open_conn(db)
+        stamped = conn.execute(
+            "SELECT audio_hash, hash_kind, hash_size, hash_mtime_ns"
+            " FROM files WHERE path = 'a/one.mp3'"
+        ).fetchone()
+        conn.close()
+    assert final == "succeeded"
+    assert stamped is not None
+    assert stamped["audio_hash"] is not None
+    assert stamped["hash_kind"] == "audio"  # the mp3 fixture is a real mp3
+    assert stamped["hash_size"] is not None
+    assert stamped["hash_mtime_ns"] is not None

@@ -27,6 +27,7 @@ from organize_music.config import Config
 from organize_music.db.connection import WriterLock, open_reader
 from organize_music.jobs import JobWorker, app_lifespan, utcnow
 from organize_music.mount import is_mount_point
+from organize_music.scan.hash_job import hash_handler
 from organize_music.scan.scan_job import scan_handler
 from organize_music.web import (
     auth,
@@ -54,15 +55,18 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     the per-request write connection simply writes directly. The single job
     worker (WEB_UI_PLAN.md §6.4 "One writer") also starts with the app: one
     daemon thread owns the only write connection and claims queued jobs,
-    and stops on shutdown; the ``scan`` handler is registered on it
-    (P2-12) — hash and batch arrive in later phases. Every application
+    and stops on shutdown; the ``scan`` and ``hash`` handlers are registered
+    on it (P2-12, P3-4) — batch arrives in Phase 4. Every application
     error is answered
     with its PLAN §8 status and the JSON envelope, or the error page when
     the client prefers HTML (organize_music-6tj.20, organize_music-6tj.22).
     """
     worker = JobWorker(
         db_path=config.state_dir / _DB_NAME,
-        handlers={"scan": lambda ctx: scan_handler(ctx, config)},
+        handlers={
+            "scan": lambda ctx: scan_handler(ctx, config),
+            "hash": lambda ctx: hash_handler(ctx, config),
+        },
         clock=utcnow,
     )
 
