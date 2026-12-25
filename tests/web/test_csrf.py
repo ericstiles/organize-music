@@ -12,6 +12,7 @@ logged-in session can be logged out by design.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 from pathlib import Path
@@ -24,7 +25,15 @@ from organize_music.db.files_repo import FilesRepo
 from organize_music.models import FileRecord
 from organize_music.web.app import create_app
 from organize_music.web.auth_store import save_password
-from organize_music.web.csrf import FIELD, MESSAGE, STATUS, TOKEN_KEY, ensure_token
+from organize_music.web.csrf import (
+    CsrfMiddleware,
+    FIELD,
+    MAX_BODY,
+    MESSAGE,
+    STATUS,
+    TOKEN_KEY,
+    ensure_token,
+)
 
 NOW = "2026-01-01T00:00:00Z"
 PASSWORD = "csrf-password"
@@ -155,3 +164,86 @@ def test_ensure_token_creates_stores_and_stays_stable() -> None:
     assert ensure_token(session) == first  # no re-roll for the same session
     other: dict[str, str] = {}
     assert ensure_token(other) != first  # per-session, not shared
+
+
+def test_body_over_the_cap_is_403_and_not_fully_buffered(tmp_path: Path) -> None:
+    """A body over ``MAX_BODY`` with no token answers 403 ``INVALID_INPUT``, and
+    an ASGI-level probe shows the middleware consumed no more than the cap
+    plus one message of body before refusing (organize_music-ex1)."""
+    client, file_id = _client(tmp_path)
+    body = b"pad=" + b"a" * (MAX_BODY * 2)
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        content=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert resp.status_code == STATUS
+    assert resp.json()["error"]["code"] == "INVALID_INPUT"
+    assert resp.json()["error"]["message"] == MESSAGE
+
+    # ASGI-level probe: the drain stops at the cap plus one message and the
+    # refusal is answered without calling the inner app.
+    chunk = b"x" * (MAX_BODY // 1024)  # 1 KiB body messages
+    calls = 0
+
+    async def receive() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls > 4 * 1024:
+            return {"type": "http.disconnect"}
+        return {"type": "http.request", "body": chunk, "more_body": True}
+
+    sent: list[dict] = []
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    inner_called = False
+
+    async def inner(scope: dict, receive: dict, send: dict) -> None:
+        nonlocal inner_called
+        inner_called = True
+
+    scope: dict = {
+        "type": "http",
+        "method": "POST",
+        "path": "/files/1/rename",
+        "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+        "session": {TOKEN_KEY: "t" * 43},
+    }
+    asyncio.run(CsrfMiddleware(inner)(scope, receive, send))
+    assert not inner_called
+    assert calls <= MAX_BODY // len(chunk) + 1  # the cap plus one message
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == STATUS
+
+
+def test_body_at_the_cap_with_a_valid_token_passes(tmp_path: Path) -> None:
+    """A body of exactly ``MAX_BODY`` with the token in the form field still
+    takes the replay path: the route reads the body back and answers 200."""
+    client, file_id = _client(tmp_path)
+    token = _token(client, file_id)
+    prefix = f"csrf_token={token}&new_name=two.mp3&pad=".encode()
+    body = prefix + b"a" * (MAX_BODY - len(prefix))
+    assert len(body) == MAX_BODY
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        content=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert resp.status_code == 200
+    assert "/confirm" in resp.text
+
+
+def test_body_one_byte_over_the_cap_is_403(tmp_path: Path) -> None:
+    """The boundary: a body one byte over ``MAX_BODY`` is refused."""
+    client, file_id = _client(tmp_path)
+    body = b"pad=" + b"a" * (MAX_BODY - len(b"pad=") + 1)
+    assert len(body) == MAX_BODY + 1
+    resp = client.post(
+        f"/files/{file_id}/rename",
+        content=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert resp.status_code == STATUS
+    assert resp.json()["error"]["code"] == "INVALID_INPUT"
