@@ -1,17 +1,20 @@
-"""Routes for the files list page (PLAN §9.2, issue b8p.29).
+"""Routes for the files list page (PLAN §9.2 / §9.5, P2-11).
 
-``GET /files`` returns one page (100 rows) of the ``files`` table, ordered by
-``path_key`` then ``file_id`` so paging is deterministic at 100k rows (§9.5).
-``GET /`` redirects to it. Each request opens its own read-only connection to
-``library.db`` and closes it before the response is sent.
+``GET /files`` renders one page of the library behind validated filters
+(:class:`~organize_music.web.files_page.FilesFilters`): ``page`` (>= 1),
+``size`` (1..200, default 100), ``sort`` (the :class:`SortKey` whitelist),
+``dir`` (asc|desc), ``q`` (FTS), ``status``, ``ext``, ``missing_field`` and
+``folder``, executed through :mod:`~organize_music.db.files_query`. The row
+count is cached per filter for 30 s in-process (PLAN §9.5). An HTMX request
+(``HX-Request: true``) gets the table fragment alone; a plain browser gets
+the full page (filter bar, row checkboxes, "select all N matching", pager).
 
-A read-only request must never create or change the database. When the database
-is missing or its schema has not been applied yet, ``/files`` answers 503 with a
-short "run the scan first" page instead of a 500 traceback (organize_music-8gz).
-
-The page's rows and its total come from one read transaction, so they always
-agree; a page number past the end redirects (303) to the last real page
-(organize_music-hqd).
+A read-only request must never create or change the database. When the
+database is missing or its schema has not been applied yet, ``/files``
+answers 503 with a short "run the scan first" page instead of a 500
+traceback (organize_music-8gz). The page's rows and its total come from one
+read transaction, so they always agree; a page number past the end
+redirects (303) to the last real page (organize_music-hqd).
 """
 
 from __future__ import annotations
@@ -20,15 +23,15 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
 from starlette.responses import HTMLResponse, Response
 
+from organize_music.db import files_query
 from organize_music.db.connection import open_reader
-from organize_music.db.files_repo import FileRow, FilesRepo
-
-# 100 rows per page (PLAN §9.2 / §9.5).
-PAGE_SIZE = 100
+from organize_music.db.files_query import FileQuery
+from organize_music.db.files_repo import FileRow
+from organize_music.web.files_page import FilesFilters, cached_count
 
 router = APIRouter()
 
@@ -36,10 +39,10 @@ router = APIRouter()
 def _reader(request: Request) -> Iterator[sqlite3.Connection | None]:
     """Yield a read-only connection to ``library.db`` for one request.
 
-    The connection is opened for the duration of the handler and closed on exit,
-    so a single worker never holds an open connection between requests.
-    ``open_reader`` is read-only, so a missing database raises and is caught here
-    rather than creating the file; the handler then renders the 503 page.
+    The connection is opened for the duration of the handler and closed on
+    exit, so a single worker never holds an open connection between requests.
+    ``open_reader`` is read-only, so a missing database raises and is caught
+    here rather than creating the file; the handler then renders the 503 page.
     """
     db_path: Path = request.app.state.db_path
     conn: sqlite3.Connection | None = None
@@ -65,53 +68,64 @@ def index() -> RedirectResponse:
 @router.get("/files")
 def files(
     request: Request,
-    page: int = Query(1, ge=1),
+    filters: FilesFilters = Depends(),
     conn: sqlite3.Connection | None = Depends(_reader),
 ) -> Response:
-    """``GET /files?page=N`` renders page ``N`` (1-based) of the files list.
+    """``GET /files`` renders a filtered, sorted, paged view of the library.
 
-    A page number past the last page redirects (303) to the last page; an
-    empty database (0 rows) renders page 1 of 1 instead, so no request ever
-    bounces between empty pages.
+    The filters are validated as a Pydantic model (invalid values are a 422);
+    the rows come from :func:`~organize_music.db.files_query.query`, the total
+    from the 30 s count cache. A page past the last one redirects (303) to
+    the last page, keeping every filter; an HTMX request receives the table
+    fragment alone, so a sortable header swaps just the table.
     """
     if conn is None:
         # The database is missing: a read-only request must not create it.
         return _not_initialised(request)
 
-    offset = (page - 1) * PAGE_SIZE
-    repo = FilesRepo(conn)
+    fq = filters.to_query()
     try:
-        rows, total = _page_and_total(repo, conn, offset)
+        rows, total = _page_and_total(conn, fq, filters)
     except sqlite3.OperationalError:
-        # The file exists but the schema is not applied yet (a 0-byte file or a
-        # partially migrated database): treat it as not initialised.
+        # The file exists but the schema is not applied yet (a 0-byte file or
+        # a partially migrated database): treat it as not initialised.
         return _not_initialised(request)
-    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-    if page > pages:
-        return RedirectResponse(url=f"/files?page={pages}", status_code=303)
+
+    pages = max(1, -(-total // filters.size))
+    if filters.page > pages:
+        return RedirectResponse(url=filters.url(page=pages), status_code=303)
+
+    ctx = {
+        "filters": filters,
+        "rows": rows,
+        "page": filters.page,
+        "pages": pages,
+        "total": total,
+        "status_options": ("present", "missing", "changed", "gone"),
+        "missing_field_options": list(files_query.MISSING_FIELDS),
+    }
     template = request.app.state.templates
-    return template.TemplateResponse(
-        request,
-        "files.html",
-        {"rows": rows, "page": page, "pages": pages, "total": total},
-    )
+    if request.headers.get("HX-Request") == "true":
+        # HTMX partial: the table fragment alone (no base layout).
+        return template.TemplateResponse(request, "_files_table.html", ctx)
+    return template.TemplateResponse(request, "files.html", ctx)
 
 
 def _page_and_total(
-    repo: FilesRepo, conn: sqlite3.Connection, offset: int
+    conn: sqlite3.Connection, fq: FileQuery, filters: FilesFilters
 ) -> tuple[list[FileRow], int]:
-    """Return one page and the total row count, read in a single transaction.
+    """One page and the total row count, read in a single transaction.
 
-    ``repo.page`` and ``repo.count`` run inside one explicit read transaction
-    (BEGIN ... COMMIT, ROLLBACK on error) on the reader connection, so both
-    reads share one SQLite snapshot (WAL gives a consistent read): the rows
-    shown and "N files / page X of Y" can never disagree, even if a scan
-    commits between them.
+    The page rows and the (possibly cached) total are read inside one
+    explicit read transaction (BEGIN ... COMMIT, ROLLBACK on error) on the
+    reader connection, so they share one SQLite snapshot (WAL gives a
+    consistent read): "N files / page X of Y" can never disagree, even if a
+    scan commits between them. A cache hit performs no read of its own.
     """
     conn.execute("BEGIN")
     try:
-        rows = repo.page(offset, PAGE_SIZE)
-        total = repo.count()
+        rows = files_query.query(conn, fq, (filters.page - 1) * filters.size, filters.size)
+        total = cached_count(conn, fq)
     except BaseException:
         conn.rollback()
         raise

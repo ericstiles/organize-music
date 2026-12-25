@@ -73,3 +73,54 @@ td.path {
   font-size: 0.85rem;
   margin-top: 0.75rem;
 }
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.filter-bar input,
+.filter-bar select {
+  padding: 0.25rem 0.4rem;
+  font-size: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.filter-bar .reset {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.sort-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.sort-link.active {
+  color: var(--accent);
+}
+
+.sort-link.active::after {
+  content: " \2191";
+}
+
+.sort-link.active.desc::after {
+  content: " \2193";
+}
+
+.select-all {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0.25rem 0;
+}
+
+.empty {
+  color: var(--muted);
+}

@@ -5,10 +5,12 @@ Every route presents errors the same way (docs/WEB_UI_PLAN.md §8): an
 with its PLAN §8 status (``HTTP_STATUS``); a client that prefers
 ``application/json`` gets the response envelope (``envelope``), any other
 client gets the message rendered in ``templates/error.html``. A request
-that fails FastAPI validation is answered with a 422 ``INVALID_INPUT``;
-any other uncaught exception is answered with a 500 ``INTERNAL`` carrying
-an error id. Every error is logged as one JSON line with the code, the
-request path and the error id; no traceback ever reaches a response.
+that fails FastAPI validation is answered with a 422 ``INVALID_INPUT``
+(a ``RequestValidationError``, or a raw ``pydantic.ValidationError``
+escaping a model dependency's own validators); any other uncaught
+exception is answered with a 500 ``INTERNAL`` carrying an error id. Every
+error is logged as one JSON line with the code, the request path and the
+error id; no traceback ever reaches a response.
 
 The presentation itself (the envelope, the ``Accept`` decision, the
 logging, the middleware) lives in
@@ -25,6 +27,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
+from pydantic import ValidationError as PydanticValidationError
 
 from organize_music.errors import HTTP_STATUS, AppError, ErrorCode
 from organize_music.web.presentation import (
@@ -39,8 +42,15 @@ from organize_music.web.presentation import (
 __all__ = ["envelope", "install_handlers"]
 
 
-def _validation_error(request: Request, exc: RequestValidationError) -> Response:
-    """A failed request validation: 422 ``INVALID_INPUT`` with the field messages."""
+def _validation_error(
+    request: Request, exc: RequestValidationError | PydanticValidationError
+) -> Response:
+    """A failed request validation: 422 ``INVALID_INPUT`` with the field messages.
+
+    Covers ``RequestValidationError`` (FastAPI's per-field validation) and a
+    raw ``pydantic.ValidationError`` escaping a model dependency's
+    ``field_validator``s, which run only when the model is built.
+    """
     error_id = new_error_id()
     messages = validation_messages(exc)
     log_error(ErrorCode.INVALID_INPUT.value, request.url.path, error_id)
@@ -58,4 +68,5 @@ def install_handlers(app: FastAPI) -> None:
     answered by the middleware. Every error is logged as one JSON line.
     """
     app.add_exception_handler(RequestValidationError, _validation_error)
+    app.add_exception_handler(PydanticValidationError, _validation_error)
     app.add_middleware(_ErrorMiddleware)
