@@ -22,6 +22,9 @@ subtracted (a case-only rename vacates nothing, as in ``plan_pattern``).
 The result follows the input order; the caller appends it after the audio
 units (PLAN §6.8).
 
+Folder identity is the exFAT collision key (``path_key``: NFC + casefold):
+a case-only rename keeps the audio in its folder, however it is spelled.
+
 A row that cannot move yields an ``unchanged`` unit (no steps) with a
 message; no recorded path → ``unsupported``; a destination failing path
 validation → ``invalid``. A moving unit carries status ``ok`` (plain name)
@@ -67,25 +70,40 @@ def _flows(
     counts: Mapping[str, int],
     folders: set[str],
 ) -> dict[str, _FolderFlow]:
-    by_source: dict[str, list[str]] = {}
+    """One flow per art folder, keyed by the folder's exFAT collision key.
+
+    A case-only rename never counts as audio leaving (or arriving in a
+    variant of) a folder; counts are summed over every spelling; the
+    destination is the lexicographically smallest raw arrival variant of the
+    majority key (a pure function of the input multiset, as in ``copy_suffix``).
+    """
+    keyed: dict[str, int] = {}
+    for folder, n in counts.items():
+        key = path_key(folder)
+        keyed[key] = keyed.get(key, 0) + n
+    by_source: dict[str, list[tuple[str, str]]] = {}
     for unit in audio_units:
         if unit.status not in _MOVING or unit.proposed is None:
             continue
-        src = _folder_of(unit.current)
-        dst = _folder_of(unit.proposed)
-        if src == dst:
+        src, dst = _folder_of(unit.current), _folder_of(unit.proposed)
+        src_key, dst_key = path_key(src), path_key(dst)
+        if src_key == dst_key:
             continue  # a rename within its own folder: the audio stays there
-        by_source.setdefault(src, []).append(dst)
+        by_source.setdefault(src_key, []).append((dst_key, dst))
     flows: dict[str, _FolderFlow] = {}
     for folder in folders:
-        dests = by_source.get(folder, [])
+        key = path_key(folder)
+        dests = by_source.get(key, [])
         arrivals: dict[str, int] = {}
-        for dst in dests:
-            arrivals[dst] = arrivals.get(dst, 0) + 1
+        variants: dict[str, set[str]] = {}
+        for dst_key, raw in dests:
+            arrivals[dst_key] = arrivals.get(dst_key, 0) + 1
+            variants.setdefault(dst_key, set()).add(raw)
         destination = None
         if arrivals:
-            destination = sorted(arrivals.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-        flows[folder] = _FolderFlow(len(dests), counts.get(folder, 0), destination)
+            top_key = sorted(arrivals.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+            destination = min(variants[top_key])
+        flows[key] = _FolderFlow(len(dests), keyed.get(key, 0), destination)
     return flows
 
 
@@ -133,7 +151,7 @@ def _classify(
     folder = _folder_of(current)
     if not folder:
         return _stay(row, current, "art at the library root never moves")
-    flow = flows[folder]
+    flow = flows[path_key(folder)]
     if not _empties(flow):
         return _stay(row, current, _stay_message(flow))
     dest = f"{flow.destination}/{_basename(current)}"
