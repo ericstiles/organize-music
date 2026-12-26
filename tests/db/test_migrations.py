@@ -1215,3 +1215,99 @@ def test_crash_during_backup_recovers(tmp_path):
         assert _checksum_ids(conn2) == {"0001_initial", "0002_fake"}
     finally:
         conn2.close()
+
+
+# --- issue 1bf: pin the shipped 0002_fingerprint end-to-end ------------------
+#
+# The hpg.2 review of the fingerprint schema (hpg.1) found the shipped 0002 is
+# only checked for column presence and checksum recording; backup-first with
+# the real 0002 and the edited-real-0002 refusal were proven by review-time
+# probes only. The generic mechanisms are pinned for 0001 and for a fake 0002,
+# but a future change that special-cased 0002_fingerprint would slip through.
+# These two tests pin the shipped file itself end-to-end.
+
+
+def test_v1_db_backups_before_the_real_0002_applies(tmp_path):
+    """A v1 DB takes an online backup before the shipped 0002 applies.
+
+    The generic backup-first behavior is pinned with a fake 0002
+    (test_backup_is_taken_before_a_pending_migration_applies); this pins it
+    with the real 0002_fingerprint, so a change that special-cased the shipped
+    file would be caught. The backup must predate 0002: its files table has
+    none of the three fingerprint columns.
+    """
+    path = tmp_path / "library.db"
+    now = "2026-03-01T12:00:00Z"
+    backups = tmp_path / "backups"
+
+    conn = open_conn(path)
+    try:
+        # Land on v1 with a 0001-only dir (the shipped dir now holds 0002);
+        # from there the real 0002 is pending on an existing schema.
+        only_0001 = tmp_path / "only_0001"
+        only_0001.mkdir()
+        _copy_shipped_0001(only_0001)
+        assert migrate(conn, path, backups, now, migrations_dir=only_0001) == 1
+
+        # The shipped dir applies the real 0002: user_version 1 > 0, so a
+        # backup is taken BEFORE it applies.
+        assert migrate(conn, path, backups, now) == 2
+        backup = backups / f"library-v1-{now}.db"
+        assert backup.exists()
+        # The backup predates 0002: its files table has none of the three
+        # fingerprint columns ...
+        backup_conn = open_conn(backup)
+        try:
+            assert fingerprint_columns(backup_conn) == set()
+        finally:
+            backup_conn.close()
+        # ... and the live files table has all three.
+        assert fingerprint_columns(conn) == {
+            "fingerprint",
+            "fingerprint_size",
+            "fingerprint_mtime_ns",
+        }
+    finally:
+        conn.close()
+
+
+def test_edited_applied_0002_raises_migration_changed(tmp_path):
+    """An edited applied 0002_fingerprint.sql is refused with MigrationChanged.
+
+    The generic refusal is pinned for 0001 (test_edited_applied_migration_
+    raises_migration_changed) and a fake 0002
+    (test_migration_changed_after_a_missing_row_writes_nothing); this pins it
+    with the real 0002_fingerprint, so a change that special-cased the shipped
+    file would be caught. The refusal comes from the content checksum: the
+    edit appends a comment only, with the same filename and same SQL effect.
+    """
+    path = tmp_path / "library.db"
+    conn = open_conn(path)
+    backups = tmp_path / "backups"
+    # A fresh DB through the shipped dir: both migrations apply and their
+    # checksum rows are recorded (a fresh DB takes no backup).
+    assert migrate(conn, path, backups, "2026-01-01T00:00:00Z") == 2
+
+    # Now "edit" 0002_fingerprint.sql after it was applied: a migrations dir
+    # with the real 0001 plus the shipped 0002 with one comment line
+    # appended. Same filename, same SQL effect -- only the content checksum
+    # differs.
+    edited_dir = tmp_path / "migrations"
+    edited_dir.mkdir()
+    _copy_shipped_0001(edited_dir)
+    (edited_dir / "0002_fingerprint.sql").write_text(
+        available()[1][1].rstrip("\n") + "\n-- edited after it applied\n",
+        encoding="utf-8",
+    )
+    # Snapshot AFTER the setup writes: the refused call must leave the file
+    # byte-identical.
+    db_bytes = path.read_bytes()
+
+    with pytest.raises(MigrationChanged) as exc:
+        migrate(conn, path, backups, "2026-01-02T00:00:00Z", migrations_dir=edited_dir)
+    assert str(exc.value) == "0002_fingerprint"
+    # The DB file is byte-identical: the refusal happens before any write.
+    assert path.read_bytes() == db_bytes
+    # No backup was taken: the refusal happens before any backup.
+    assert not backups.exists() or list(backups.iterdir()) == []
+    conn.close()
