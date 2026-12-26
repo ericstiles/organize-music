@@ -143,7 +143,6 @@ def test_no_file_size_number_outside_the_settings_block() -> None:
         for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"\b(200|300)\b.*lines", line):
                 offenders.append(f"{name}:{line_no}: {line.strip()}")
-    assert not offenders, (
-        "file-size number stated outside the settings block:\n"
-        + "\n".join(offenders)
+    assert not offenders, "file-size number stated outside the settings block:\n" + "\n".join(
+        offenders
     )
