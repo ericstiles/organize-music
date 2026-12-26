@@ -705,10 +705,18 @@ run against the real library from Phase 3 on.
 | `cpc` (quarantine) | keep; rewrite description per C4; parent Phase 9 epic; depends on P4-4 and P3-5 | still wanted, now a batch kind |
 | `3d1` (web UI, in progress, no code) | release the lease; supersede by the Phase 1 epic | replaced by this plan |
 | `8su` (audio hash) | rewrite per C3; raise to P1; parent Phase 3; becomes a prerequisite | prerequisite for safe tag writes |
-| `hpg` | keep; defer to Phase 9 (P4 priority) | not needed for v1 |
+| `hpg` | owner scheduled (2026-12-26); decomposed into 11 child issues `hpg.1`–`hpg.11` (schema, fingerprinter, fingerprint job, grouping, likely-duplicates presentation, paired reviews, end-of-phase review) | Chromaprint fingerprint for cross-encoding duplicates; the fingerprint job reuses the existing `hash` job kind because a new `fingerprint` kind would need a `jobs`-table rebuild (a `DROP`), which the no-DROP guardrail forbids |
 | `p1b` | keep as is; Phase 9 | unrelated parser bug |
 | `3z4` (closed decision) | add a note pointing to C5 and C6 (owner answered Q-1 and Q-2 on 2026-11-17) | record the reversal |
 | `docs/TASKS.md` | replace the body with a pointer to beads and this plan (P0-8) | out of date |
+
+The `hpg` decomposition is a single bead chain under the Phase 9 epic: `hpg.1`
+(fingerprint columns, migration `0002`), `hpg.3` (the `fpcalc` fingerprinter),
+`hpg.5` (the fingerprint step in the `hash` job — no new job kind, see the
+no-DROP guardrail), `hpg.7` (similarity + duration grouping with a lossless/
+bitrate keeper rule), and `hpg.9` (the advisory "likely duplicates" report + web
+section that never auto-quarantines); each is gated by its paired review, and the
+phase is closed by the end-of-phase review `hpg.11`.
 
 ## 14. Owner decisions (answered 2026-11-17)
 
