@@ -63,14 +63,16 @@ def _c5_sort_key(claim: Claim) -> tuple[int, float, int]:
 def assign_suffixes(claims: Sequence[Claim], taken_keys: Set[str]) -> dict[int, str]:
     """Resolve collisions among ``claims``; return ``{file_id: final target}``.
 
-    Claims are grouped by ``path_key(target)`` (NFC, case-insensitive). In each
-    group the C5 keeper keeps the plain name, except when that key is in
-    ``taken_keys`` and the keeper is not ``already_there`` — then it is suffixed
-    too. Every other claim in the group gets ``with_copy(target, N)`` with the
-    lowest ``N >= 1`` whose key is free of ``taken_keys`` and of the keys
-    already assigned in this call. The result is deterministic regardless of
-    the order of ``claims``. No disk access; ``taken_keys`` comes from the
-    caller.
+    Claims are grouped by ``path_key(target)`` (NFC, case-insensitive) and the
+    groups are processed in sorted-key order, so the result is a pure function
+    of the claim multiset: it is identical for every ordering of ``claims``.
+    In each group the C5 keeper keeps the plain name, except when the keeper
+    is not ``already_there`` and its key is in ``taken_keys`` or was already
+    assigned to another claim in this call — then it is suffixed too. Every
+    other claim in the group gets ``with_copy(target, N)`` with the lowest
+    ``N >= 1`` whose key is free of ``taken_keys`` and of the keys already
+    assigned in this call. No two claims ever receive the same final
+    ``path_key``. No disk access; ``taken_keys`` comes from the caller.
     """
     groups: dict[str, list[Claim]] = {}
     for claim in claims:
@@ -78,10 +80,11 @@ def assign_suffixes(claims: Sequence[Claim], taken_keys: Set[str]) -> dict[int, 
 
     result: dict[int, str] = {}
     assigned: set[str] = set()
-    for key, group in groups.items():
+    for key in sorted(groups):
+        group = groups[key]
         ordered = sorted(group, key=_c5_sort_key)
         keeper = ordered[0]
-        keeper_keeps = keeper.already_there or key not in taken_keys
+        keeper_keeps = keeper.already_there or (key not in taken_keys and key not in assigned)
         if keeper_keeps:
             result[keeper.file_id] = keeper.target
             assigned.add(key)
