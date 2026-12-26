@@ -11,6 +11,8 @@ the tests are plain data in, dict out.
 
 from __future__ import annotations
 
+from itertools import permutations
+
 from organize_music.ops.copy_suffix import Claim, assign_suffixes, with_copy
 from organize_music.paths import path_key
 
@@ -246,4 +248,77 @@ def test_assigned_suffix_blocks_later_claim_same_batch() -> None:
         10: "a/01-T.mp3",
         20: "a/01-T-copy-2.mp3",
         30: "a/01-T-copy-3.mp3",
+    }
+
+
+# --- organize_music-rc8: keeper must not reuse an in-batch assigned key -----
+
+
+def test_keeper_plain_key_assigned_in_batch_gets_suffixed() -> None:
+    """A keeper whose plain key another claim in this call already holds must
+    never be handed that same key.
+
+    The three probe claims, the ``a/x.mp3`` group first in the input and
+    nothing taken on disk/DB. Before the fix, file 3 took ``a/x-copy-1.mp3``
+    from the first group and file 1 — keeper of its own group — was then
+    handed ``a/x-copy-1.mp3`` as well: two claims, one key. After the fix the
+    keys are unique: groups are consumed in sorted-key order, so file 1's
+    group is processed first and the keeper keeps ``a/x-copy-1.mp3``, while
+    file 3's lowest free suffix is bumped to ``-copy-2``.
+    """
+    claims = [
+        Claim(file_id=2, target="a/x.mp3", bitrate_kbps=320, already_there=False),
+        Claim(file_id=3, target="a/x.mp3", bitrate_kbps=128, already_there=False),
+        Claim(file_id=1, target="a/x-copy-1.mp3", bitrate_kbps=320, already_there=False),
+    ]
+    result = assign_suffixes(claims, set())
+    keys = [path_key(value) for value in result.values()]
+    assert len(keys) == len(set(keys)), f"duplicate final keys: {result}"
+    assert result == {
+        1: "a/x-copy-1.mp3",
+        2: "a/x.mp3",
+        3: "a/x-copy-2.mp3",
+    }
+
+
+def test_keeper_plain_key_assigned_in_batch_suffixed_no_extension() -> None:
+    """Same collision with names that have no extension: the keeper's plain
+    key really is handed out in-batch before its group is reached (``a/x``
+    sorts before ``a/x-copy-1``), so the keeper itself is suffixed."""
+    claims = [
+        Claim(file_id=2, target="a/x", bitrate_kbps=320, already_there=False),
+        Claim(file_id=3, target="a/x", bitrate_kbps=128, already_there=False),
+        Claim(file_id=1, target="a/x-copy-1", bitrate_kbps=320, already_there=False),
+    ]
+    result = assign_suffixes(claims, set())
+    # File 1's keeper keeps nothing: ``a/x-copy-1`` went to file 3, so file 1
+    # is suffixed to the lowest free name of its own target.
+    assert result == {
+        1: "a/x-copy-1-copy-1",
+        2: "a/x",
+        3: "a/x-copy-1",
+    }
+    keys = [path_key(value) for value in result.values()]
+    assert len(keys) == len(set(keys)), f"duplicate final keys: {result}"
+
+
+def test_result_independent_of_claim_order() -> None:
+    """All six permutations of the probe's three claims give one identical
+    dict, and no two values share an NFC-casefolded key."""
+    c1 = Claim(file_id=1, target="a/x-copy-1.mp3", bitrate_kbps=320, already_there=False)
+    c2 = Claim(file_id=2, target="a/x.mp3", bitrate_kbps=320, already_there=False)
+    c3 = Claim(file_id=3, target="a/x.mp3", bitrate_kbps=128, already_there=False)
+    first: dict[int, str] | None = None
+    for order in permutations((c1, c2, c3), 3):
+        result = assign_suffixes(list(order), set())
+        keys = [path_key(value) for value in result.values()]
+        assert len(keys) == len(set(keys)), f"duplicate final keys: {result}"
+        if first is None:
+            first = result
+        else:
+            assert result == first, f"order {[c.file_id for c in order]} differs"
+    assert first == {
+        1: "a/x-copy-1.mp3",
+        2: "a/x.mp3",
+        3: "a/x-copy-2.mp3",
     }
