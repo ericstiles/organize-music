@@ -295,6 +295,44 @@ def test_within_folder_rename_keeps_art() -> None:
     assert unit.message == "the batch moves none of the folder's 1 audio"
 
 
+def test_case_only_cross_folder_rename_keeps_art() -> None:
+    """A case-only rename across a folder boundary (Old/Album -> old/album)
+    keeps the audio in the folder on the case-insensitive deployment
+    filesystem (same exFAT key): the folder is not emptied, the art stays.
+    The dnl.8 review's P1 probe found the planner counting this as the
+    folder's last audio leaving, 'moving' the art to the case variant and —
+    with an identical callback that resolves True on the shared key —
+    planning a purge step for the art."""
+    units = [_unit(1, "ok", "Old/Album/1.mp3", "old/album/1.mp3")]
+    counts = {"Old/Album": 1}
+    taken = _keys("Old/Album/1.mp3", "old/album/1.mp3")
+    identical = _identical({(10, "old/album/cover.jpg")})
+
+    result = plan_art(units, counts, [_art(10, "Old/Album/cover.jpg")], taken, identical)
+
+    (unit,) = result
+    assert unit.status == "unchanged"
+    assert unit.current == "Old/Album/cover.jpg"
+    assert unit.proposed == "Old/Album/cover.jpg"
+    assert unit.steps == ()  # in particular no dst_root: 'purge' step
+    assert unit.message == "the batch moves none of the folder's 1 audio"
+
+
+def test_counts_case_variant_spelling_applies_to_art_folder() -> None:
+    """folder_audio_counts spells the folder in a different case than the art
+    row (the route's DB spelling): same exFAT key, so the counts apply to the
+    folder and a case-variant leaver still empties it (art follows out)."""
+    units = [_unit(1, "ok", "old/album/1.mp3", "Else/1.mp3")]
+    counts = {"Old/Album": 1}
+    taken = _keys("old/album/1.mp3")
+
+    result = plan_art(units, counts, [_art(10, "Old/Album/cover.jpg")], taken, _identical(set()))
+
+    (unit,) = result
+    assert unit.status == "ok"
+    assert unit.proposed == "Else/cover.jpg"
+
+
 # --- where: the majority destination -----------------------------------------
 
 
@@ -315,6 +353,47 @@ def test_destination_tie_goes_to_first_sort_order() -> None:
     (unit,) = result
     assert unit.status == "ok"
     assert unit.proposed == "AAA/Album/cover.jpg"
+
+
+def test_case_variant_arrivals_grouped() -> None:
+    """Arrivals to case variants of one folder are grouped by exFAT key: the
+    majority/tie-break uses the grouped count, and the destination is the
+    lexicographically first raw variant among the arrivals (a pure function
+    of the input multiset, like the suffixer)."""
+    units = [
+        _unit(1, "ok", "Old/Album/1.mp3", "New/Album/1.mp3"),
+        _unit(2, "ok", "Old/Album/2.mp3", "New/Album/2.mp3"),
+        _unit(3, "ok", "Old/Album/3.mp3", "new/album/3.mp3"),
+    ]
+    counts = {"Old/Album": 3}
+    taken = _keys(*[f"Old/Album/{n}.mp3" for n in (1, 2, 3)])
+
+    result = plan_art(units, counts, [_art(10, "Old/Album/cover.jpg")], taken, _identical(set()))
+
+    (unit,) = result
+    assert unit.status == "ok"
+    # the two spellings land in one destination; 'N' < 'n', so the
+    # lexicographically first raw variant is the representative
+    assert unit.proposed == "New/Album/cover.jpg"
+
+    # grouping flips the majority: 1 + 2 case variants of one folder beat
+    # 2 arrivals in a different folder (ungrouped, the 2/2 tie would go
+    # to the lexicographically first raw string, 'Alpha/Album').
+    units = [
+        _unit(1, "ok", "Old/Album/1.mp3", "New/Album/1.mp3"),
+        _unit(2, "ok", "Old/Album/2.mp3", "new/album/2.mp3"),
+        _unit(3, "ok", "Old/Album/3.mp3", "new/album/3.mp3"),
+        _unit(4, "ok", "Old/Album/4.mp3", "Alpha/Album/4.mp3"),
+        _unit(5, "ok", "Old/Album/5.mp3", "Alpha/Album/5.mp3"),
+    ]
+    counts = {"Old/Album": 5}
+    taken = _keys(*[f"Old/Album/{n}.mp3" for n in (1, 2, 3, 4, 5)])
+
+    result = plan_art(units, counts, [_art(10, "Old/Album/cover.jpg")], taken, _identical(set()))
+
+    (unit,) = result
+    assert unit.status == "ok"
+    assert unit.proposed == "New/Album/cover.jpg"  # grouped 3 > 2
 
 
 # --- collision at the destination --------------------------------------------
