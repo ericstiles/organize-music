@@ -15,6 +15,8 @@ answers 503 with a short "run the scan first" page instead of a 500
 traceback (organize_music-8gz). The page's rows and its total come from one
 read transaction, so they always agree; a page number past the end
 redirects (303) to the last real page (organize_music-hqd).
+``POST /selections`` (P4-3) resolves the page's selection to a snapshot id;
+its logic lives in :mod:`~organize_music.web.selections`.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from organize_music.db import files_query
 from organize_music.db.connection import open_reader
 from organize_music.db.files_query import FileQuery
 from organize_music.db.files_repo import FileRow
+from organize_music.web import selections as web_selections
 from organize_music.web.files_page import FilesFilters, cached_count
 
 router = APIRouter()
@@ -109,6 +112,18 @@ def files(
         # HTMX partial: the table fragment alone (no base layout).
         return template.TemplateResponse(request, "_files_table.html", ctx)
     return template.TemplateResponse(request, "files.html", ctx)
+
+
+@router.post("/selections")
+def create_selection(
+    request: Request,
+    body: web_selections.SelectionRequest,
+    conn: sqlite3.Connection | None = Depends(_reader),
+) -> Response:
+    """Fix the page's selection as a snapshot (P4-3); answers {id, count}."""
+    if conn is None:
+        return _not_initialised(request)
+    return web_selections.create_selection(request, body, conn)
 
 
 def _page_and_total(
