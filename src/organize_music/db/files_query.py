@@ -104,6 +104,21 @@ def count(conn: sqlite3.Connection, fq: FileQuery) -> int:
     return int(conn.execute("SELECT COUNT(*) FROM files" + where, params).fetchone()[0])
 
 
+def file_ids(conn: sqlite3.Connection, fq: FileQuery) -> list[int]:
+    """Every file_id matching ``fq`` (the unbounded id counterpart of query).
+
+    Ordered like ``query`` (sort key, direction, then file_id). Used to
+    resolve a selection snapshot from a filter at preview time (P4-3);
+    unlike ``query`` there is no 200-row page cap — the caller checks the
+    snapshot cap.
+    """
+    where, params = _where(fq)
+    rows = conn.execute(
+        "SELECT file_id FROM files" + where + " ORDER BY " + _order_by(fq), params
+    ).fetchall()
+    return [int(row[0]) for row in rows]
+
+
 def _order_by(fq: FileQuery) -> str:
     """The ORDER BY clause: the whitelisted column, direction, file_id tiebreak."""
     direction = " DESC" if fq.descending else ""
