@@ -115,7 +115,8 @@ def _placeholder_value(track: TrackMetadata, name: str, current_rel: str, multi_
     if name == "album":
         return sanitize(_text(track.album) or "Unknown_Album")
     if name == "track":
-        return number_prefix(track, multi_disc, None, None)
+        track_total, disc_total = totals(track.raw_tags)
+        return number_prefix(track, multi_disc, track_total, disc_total)
     if name == "disc":
         return str(_as_int(track.disc_number.value) or "")
     if name == "ext":

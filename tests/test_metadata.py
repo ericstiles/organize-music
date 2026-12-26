@@ -136,3 +136,15 @@ def test_interpret_threads_skip_folders() -> None:
     meta = interpret(rec, raw(), skip_folders=skip)
 
     assert meta.artist.source is Source.MISSING
+
+
+def test_metadata_carries_raw_tags_for_number_prefixes() -> None:
+    meta = build_metadata(record(), raw(tracknumber="5/100", discnumber="1/12"))
+
+    assert meta.raw_tags == {"tracknumber": "5/100", "discnumber": "1/12"}
+
+
+def test_error_metadata_has_empty_raw_tags() -> None:
+    meta = error_metadata(record(), "bad frame")
+
+    assert meta.raw_tags == {}

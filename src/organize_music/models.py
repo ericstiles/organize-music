@@ -1,7 +1,7 @@
 """Immutable data models shared across the package."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -84,6 +84,7 @@ class TrackMetadata:
     duration_seconds: float | None
     bitrate_kbps: int | None
     error: str | None  # set when the file could not be read
+    raw_tags: Mapping[str, str] = field(default_factory=dict)  # as read, for totals()
 
 
 FIELD_NAMES: tuple[str, ...] = (

@@ -30,6 +30,7 @@ def _track(
     genre=None,
     ext="mp3",
     path="01 Learn To Fly.mp3",
+    raw_tags=None,
 ) -> TrackMetadata:
     record = FileRecord(path=Path(path), size=1, mtime_ns=1, ext=ext)
 
@@ -49,6 +50,7 @@ def _track(
         duration_seconds=None,
         bitrate_kbps=None,
         error=None,
+        raw_tags=raw_tags or {},
     )
 
 
@@ -294,6 +296,30 @@ def test_render_disc_two_with_one_song():
     assert result == "Carbon_Leaf/Echo_Echo/2-01-Bonus.mp3"
 
 
+def test_render_pads_track_when_track_total_at_least_100():
+    t = _track(track=5, raw_tags={"tracknumber": "5/100"})
+    result = render_path(DEFAULT_TEMPLATE, t, "a.mp3", frozenset())
+    assert result == "Carbon_Leaf/Echo_Echo/005-Learn_To_Fly.mp3"
+
+
+def test_render_pads_track_with_m4a_tuple_totals():
+    t = _track(track=3, raw_tags={"trkn": "(3, 120)"})
+    result = render_path(DEFAULT_TEMPLATE, t, "a.mp3", frozenset())
+    assert result == "Carbon_Leaf/Echo_Echo/003-Learn_To_Fly.mp3"
+
+
+def test_render_pads_disc_when_disc_total_at_least_10():
+    tags = {"tracknumber": "7/12", "discnumber": "1/12"}
+    t = _track(track=7, disc=1, title="Bonus", raw_tags=tags)
+    result = render_path(DEFAULT_TEMPLATE, t, "a.mp3", _album_keys(t))
+    assert result == "Carbon_Leaf/Echo_Echo/01-07-Bonus.mp3"
+
+
+def test_render_without_totals_keeps_two_digit_track():
+    result = render_path(DEFAULT_TEMPLATE, _track(track=5), "a.mp3", frozenset())
+    assert result == "Carbon_Leaf/Echo_Echo/05-Learn_To_Fly.mp3"
+
+
 def test_render_multi_disc_lookup_is_casefolded():
     t = _track(artist="AC/DC", album="Back In Black", track=1, disc=2)
     result = render_path(DEFAULT_TEMPLATE, t, "a.mp3", _album_keys(t))
@@ -456,3 +482,12 @@ def test_placeholder_value_dir_and_stem():
 def test_placeholder_value_unknown_name_raises():
     with pytest.raises(InvalidTemplate, match="unknown placeholder"):
         _placeholder_value(_track(), "nope", "a.mp3", False)
+
+
+def test_placeholder_value_track_uses_totals():
+    t = _track(track=5, raw_tags={"tracknumber": "5/100"})
+    assert _placeholder_value(t, "track", "a.mp3", False) == "005"
+    tags = {"tracknumber": "7/12", "discnumber": "1/12"}
+    t = _track(track=7, disc=1, raw_tags=tags)
+    assert _placeholder_value(t, "track", "a.mp3", True) == "01-07"
+    assert _placeholder_value(_track(track=5), "track", "a.mp3", False) == "05"
