@@ -51,7 +51,7 @@ organize_music/
 ```
 
 ## Coding Guardrails & Standards
-1. **Modularity & File Size**: Max 200 lines per file. Single responsibility per module.
+1. **Modularity & File Size**: The per-file line limits live in the File limit settings block of `AGENTS_LOCAL.md`. Single responsibility per module.
 2. **Type Annotations**: Mandatory explicit type hints on all function signatures and return types.
 3. **Safety First**: Any filesystem mutation (move, delete, rename) **must** support a `--dry-run` mode and fail-fast validation before execution.
 4. **Pure Logic Separation**: Separate pure business logic (tag parsing, duplicate matching) from side effects (disk I/O, network).
