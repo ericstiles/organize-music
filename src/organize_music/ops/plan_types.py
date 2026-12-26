@@ -23,9 +23,14 @@ UNIT_STATUSES = frozenset({"ok", "unchanged", "renamed_copy", "invalid", "unsupp
 class PlannedStep:
     """One executor step: a ``kind`` plus its ``params`` (PLAN §6.2).
 
-    A move step's params are ``{src, dst, via}`` — the same keys the move
-    op's ``params_json`` starts with; ``via`` is the intermediate name for
-    a case-only rename, else ``None``.
+    A move step's ``params`` is ``{src, dst, via}``. The move op's
+    starting ``params_json`` is the full ``{src, dst, via, created_dirs,
+    dst_root}`` (plan §6.2, :func:`ops.move.plan_move_params`); the
+    preview carries these three keys only, because no op id exists yet —
+    the route recomputes the full params from the real op id when it
+    persists the unit (as the rename tracer does in ``web/drafts.py``).
+    ``via`` is the intermediate name of a case-only rename, else
+    ``None``.
     """
 
     kind: str
@@ -43,9 +48,14 @@ class PlannedUnit:
     cannot render a safe path for this track), ``unsupported`` (the row
     cannot be moved: the file is missing or gone).
     ``current``: the file's current relative path (the last known one when
-    the file is gone). ``proposed``: the planned destination, or ``None``
-    when nothing can be planned. ``steps``: empty unless the file moves —
-    one move step when it does. ``message``: a short note for the preview
+    the file is gone). ``proposed``: the planned destination — the
+    C5-finalised destination for moved units (plain for ``ok``,
+    ``-copy-N`` suffixed for ``renamed_copy``), the current path for
+    ``unchanged`` units, the raw rejected override string for an
+    ``invalid`` unit from an unsafe override (an ``invalid`` unit with no
+    override, i.e. a template failure, holds ``None``), and ``None`` for
+    ``unsupported`` units. ``steps``: empty unless the file moves — one
+    move step when it does. ``message``: a short note for the preview
     (e.g. why the target was suffixed); empty when nothing to explain.
     """
 
