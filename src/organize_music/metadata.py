@@ -90,6 +90,7 @@ def build_metadata(
         duration_seconds=raw.duration_seconds,
         bitrate_kbps=raw.bitrate_kbps,
         error=None,
+        raw_tags=raw.tags,
     )
 
 
