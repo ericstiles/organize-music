@@ -221,3 +221,23 @@ def test_fingerprint_keeps_fingerprint_when_duration_absent(
     _on_path(bin_dir, monkeypatch)
     # A usable fingerprint without a duration is kept (duration is None).
     assert fingerprint(track, "mp3") == (FAKE_FINGERPRINT, None)
+
+
+def test_fingerprint_propagates_oserror_for_missing_file(tmp_path: Path) -> None:
+    """A file that does not exist is a real error, not a quiet skip."""
+    gone = tmp_path / "gone.mp3"
+    with pytest.raises(FileNotFoundError):
+        fingerprint(gone, "mp3")
+
+
+def test_fingerprint_propagates_oserror_for_unreadable_file(tmp_path: Path) -> None:
+    """A file that cannot be opened propagates OSError (mirrors audio_hash)."""
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses file modes; chmod 0o000 stays readable")
+    track = _track(tmp_path)
+    track.chmod(0o000)
+    try:
+        with pytest.raises(PermissionError):
+            fingerprint(track, "mp3")
+    finally:
+        track.chmod(0o644)

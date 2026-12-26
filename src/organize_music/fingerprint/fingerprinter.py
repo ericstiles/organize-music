@@ -73,11 +73,17 @@ def fingerprint(
         when fpcalc is absent or fails.
 
     Raises:
-        OSError: propagates when the file or the binary cannot be
-            read or executed (mirrors ``audio_hash``).
+        OSError: propagates when the file cannot be opened or read —
+            a missing or unreadable file is a real error, not a quiet
+            ``(None, None)`` (mirrors ``audio_hash``).
     """
     if ext.lower() not in AUDIO_EXTS:
         return None, None
+    # Readability pre-check: opening the file verifies it is present
+    # and readable before fpcalc runs, so the resulting OSError
+    # propagates instead of surfacing as a (None, None) fpcalc failure.
+    with path.open("rb"):
+        pass
     resolved = shutil.which(fpcalc_path)
     if resolved is None:
         return None, None
