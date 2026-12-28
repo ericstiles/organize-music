@@ -23,14 +23,20 @@ UNIT_STATUSES = frozenset({"ok", "unchanged", "renamed_copy", "invalid", "unsupp
 class PlannedStep:
     """One executor step: a ``kind`` plus its ``params`` (PLAN §6.2).
 
-    A move step's ``params`` is ``{src, dst, via}``. The move op's
-    starting ``params_json`` is the full ``{src, dst, via, created_dirs,
-    dst_root}`` (plan §6.2, :func:`ops.move.plan_move_params`); the
-    preview carries these three keys only, because no op id exists yet —
-    the route recomputes the full params from the real op id when it
-    persists the unit (as the rename tracer does in ``web/drafts.py``).
-    ``via`` is the intermediate name of a case-only rename, else
-    ``None``.
+    The pattern planner's move steps carry the preview subset ``{src, dst,
+    via}``: the move op's starting ``params_json`` is the full ``{src, dst,
+    via, created_dirs, dst_root}`` (plan §6.2,
+    :func:`ops.move.plan_move_params`), but no op id exists yet, so the
+    preview omits ``created_dirs`` and ``dst_root`` — the route recomputes
+    the full params from the real op id when it persists the unit (as the
+    rename tracer does in ``web/drafts.py``). ``via`` is the intermediate
+    name of a case-only rename, else ``None``.
+
+    The art planner's move steps instead carry the full five keys, and their
+    ``dst_root`` is load-bearing — ``'library'`` or ``'purge'`` — and must
+    survive persistence: the route copies the step's ``params`` verbatim and
+    recomputes only the op-id-dependent keys (``via``), so a purged step's
+    ``dst_root='purge'`` is never recomputed back to ``'library'``.
     """
 
     kind: str
@@ -49,7 +55,9 @@ class PlannedUnit:
     cannot be moved: the file is missing or gone).
     ``current``: the file's current relative path (the last known one when
     the file is gone). ``proposed``: the planned destination — the
-    C5-finalised destination for moved units (plain for ``ok``,
+    C5-finalised destination for moved units (plain for ``ok``, where a
+    purged art unit's ``proposed`` echoes its ``current`` path: the purge
+    folder mirrors it, and the step's ``dst_root`` is the source of truth;
     ``-copy-N`` suffixed for ``renamed_copy``), the current path for
     ``unchanged`` units, the raw rejected override string for an
     ``invalid`` unit from an unsafe override (an ``invalid`` unit with no

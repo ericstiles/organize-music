@@ -3,11 +3,16 @@
 ``plan_art`` turns the batch's audio units (``plan_pattern``'s output) and
 the art rows into a list of :class:`PlannedUnit` — one per art row — that
 the route (P4-6) appends after the audio units in the draft batch, so art
-runs after its folder's audio. Pure: no disk access, no DB writes — the
-route supplies ``folder_audio_counts`` (every folder's total audio count,
-batch or not — audio outside the batch still counts), the taken collision
-keys (plan C5) and the ``identical`` callback (whether the art at a
-destination is byte-identical to the row's file).
+runs after its folder's audio. When it persists those units the route
+copies each step's ``params`` verbatim — a purge step carries the full five
+keys, ``dst_root`` included — rather than recomputing them the way the
+rename tracer does at ``web/drafts.py:151`` (that recomputation always
+yields ``dst_root='library'``, which would silently drop the purge intent;
+see the ``PlannedStep`` docstring in ``plan_types``). Pure: no disk
+access, no DB writes — the route supplies ``folder_audio_counts`` (every
+folder's total audio count, batch or not — audio outside the batch still
+counts), the taken collision keys (plan C5) and the ``identical`` callback
+(whether the art at a destination is byte-identical to the row's file).
 
 Rules (PLAN §6.8, Q-7): art in folder F moves only if the batch leaves no
 audio in F (``folder_audio_counts[F]`` equals the batch's units leaving F;
