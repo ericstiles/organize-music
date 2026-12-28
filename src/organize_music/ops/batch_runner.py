@@ -23,6 +23,7 @@ from organize_music.errors import STOPS_BATCH, ErrorCode
 from organize_music.fsops.errno_map import from_oserror
 from organize_music.fsops.primitives import DestinationExists, UnsupportedPlatform
 from organize_music.jobs.worker import JobContext
+from organize_music.ops.batch_art import classify_units
 from organize_music.ops.context import OpContext
 from organize_music.ops.move import run_move
 from organize_music.ops.oplog_repo import Operation
@@ -81,14 +82,23 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
     stopped_by: str | None = None
     cancelled = False
     permission_streak = 0
+    gate = classify_units(opctx.conn, units)
+    committed_units: set[int] = set()
     for index, (unit_seq, ops) in enumerate(units, start=1):
         if job.cancelled():
             # Cancel takes effect between units (PLAN §6.4).
             cancelled = True
-            skipped = total - index + 1
+            skipped += total - index + 1
             _skip_ops(opctx, [op for _, rest in units[index - 1 :] for op in rest])
             job.report(index - 1, total)
             break
+        if not gate.may_run(unit_seq, committed_units):
+            # Art follows audio: this art unit's folder audio did not all commit,
+            # so it is left exactly as found and counted in ``skipped``.
+            _skip_ops(opctx, ops)
+            skipped += 1
+            job.report(index, total)
+            continue
         committed = failed_steps = 0
         unit_stop: str | None = None
         for step, op in enumerate(ops):
@@ -108,6 +118,7 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
             continue  # defensive: a unit always has at least one op
         if unit_stop is None and failed_steps == 0:
             succeeded += 1
+            committed_units.add(unit_seq)
         elif committed > 0:
             partial.append(unit_seq)
             failed += 1
@@ -115,7 +126,7 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
             failed += 1
         if unit_stop is not None:
             stopped_by = unit_stop
-            skipped = total - index
+            skipped += total - index
             _skip_ops(opctx, [op for _, rest in units[index:] for op in rest])
             break
     if cancelled:
