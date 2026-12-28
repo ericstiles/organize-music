@@ -10,6 +10,8 @@ bad-target code (``INVALID_INPUT``) and touches nothing. Every other ``dst_root`
 
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -145,6 +147,33 @@ def get_op(env: MoveEnv) -> object:
     return OplogRepo(env.conn, mirror=lambda r: None, clock=lambda: NOW).get(env.op_id)
 
 
+class _RecordingFs(RealFs):
+    """A RealFs that records the arguments of its ``same_device`` calls."""
+
+    def __init__(self) -> None:
+        self.device_args: list[list[Path]] = []
+
+    def same_device(self, *paths: Path) -> bool:
+        self.device_args.append(list(paths))
+        return super().same_device(*paths)
+
+
+def _paths_outside(base: Path, skip_sub: Path) -> set[str]:
+    """Relative file and directory paths under ``base`` outside ``skip_sub``.
+
+    Snapshot this before and after a move to prove the tool created nothing
+    above the purge directory.
+    """
+    skip_rel = skip_sub.relative_to(base)
+    out: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(base):
+        for name in [*dirnames, *filenames]:
+            full = (Path(dirpath) / name).relative_to(base)
+            if not full.is_relative_to(skip_rel):
+                out.add(str(full))
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # purge: the move lands under the purge directory
 # --------------------------------------------------------------------------- #
@@ -205,6 +234,51 @@ def test_purge_absolute_target_is_refused_and_touches_nothing(tmp_path: Path) ->
     assert out.error_code == "INVALID_INPUT"
     assert (env.root / "a/one.mp3").read_bytes() == b"abs-escape"
     assert not Path("/tmp/abs-escape.mp3").exists()
+
+
+# --------------------------------------------------------------------------- #
+# purge directory: what the tool may and may not create around it
+# --------------------------------------------------------------------------- #
+
+
+def test_purge_move_purge_dir_present_creates_only_subfolders_below(tmp_path: Path) -> None:
+    env = build_env(tmp_path, "a/one.mp3", "sub/one.mp3", b"present-purge", dst_root="purge")
+    fs = _RecordingFs()
+    before = _paths_outside(tmp_path, env.purge_dir)
+    out = run_move(get_op(env), env.ctx(fs))
+    assert out.state == "committed"
+    assert (env.purge_dir / "sub/one.mp3").read_bytes() == b"present-purge"
+    # created_dirs names only the subfolders below the purge directory.
+    assert out.params["created_dirs"] == [str(env.purge_dir / "sub")]
+    # Nothing was created above the purge directory.
+    assert _paths_outside(tmp_path, env.purge_dir) <= before
+    # The device check never compares against a directory above the base.
+    for args in fs.device_args:
+        assert args[1].is_relative_to(env.purge_dir)
+
+
+def test_purge_move_with_missing_purge_dir_creates_nothing_above_it(tmp_path: Path) -> None:
+    env = build_env(tmp_path, "a/one.mp3", "sub/one.mp3", b"missing-purge", dst_root="purge")
+    # The purge directory is missing, and one of its parents is too: the tool
+    # must never create the purge directory or that parent for a purge move.
+    shutil.rmtree(env.purge_dir)
+    env.purge_dir = tmp_path / "elsewhere" / "purge"
+    fs = _RecordingFs()
+    before = _paths_outside(tmp_path, env.purge_dir)
+    with pytest.raises(OSError):
+        run_move(get_op(env), env.ctx(fs))
+    # The missing base (and its parent) was never created...
+    assert not (tmp_path / "elsewhere").exists()
+    # ...and nothing new appeared outside the purge subtree.
+    assert _paths_outside(tmp_path, env.purge_dir) <= before
+    # The source is intact and the row is unmarked; the op is left in
+    # 'intent' so a retry after the directory is restored can finish it.
+    assert (env.root / "a/one.mp3").read_bytes() == b"missing-purge"
+    assert env.files_status() == "present"
+    assert get_op(env).state == "intent"
+    # The device check never compares against a directory above the base.
+    for args in fs.device_args:
+        assert args[1].is_relative_to(env.purge_dir)
 
 
 # --------------------------------------------------------------------------- #
