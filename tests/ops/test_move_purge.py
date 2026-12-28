@@ -1,0 +1,230 @@
+"""Tests for the move op's ``purge`` destination root (organize_music-dnl.10.1).
+
+``run_move`` resolves a move's destination under the library root by default.
+A move whose ``params['dst_root']`` is ``'purge'`` instead lands under the purge
+directory: the destination is validated by ``paths.resolve_target`` against the
+purge directory, so a target that would escape it is refused with the
+bad-target code (``INVALID_INPUT``) and touches nothing. Every other ``dst_root``
+(the default ``'library'``, or an absent key) behaves exactly as before.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from organize_music.db import migrate
+from organize_music.fsops.protocol import RealFs
+from organize_music.ops.context import OpContext
+from organize_music.ops.move import plan_move_params, run_move
+from organize_music.ops.oplog_repo import OplogRepo
+from organize_music.paths import path_key
+
+NOW = "2026-03-01T00:00:00Z"
+
+# Every column the 0001 schema requires for a present audio row.
+_INSERT = (
+    "INSERT INTO files "
+    "(path, path_key, last_path, status, kind, size, mtime_ns, ext, "
+    "artist, artist_src, album_artist, album_artist_src, album, album_src, "
+    "title, title_src, track_number, track_number_src, disc_number, "
+    "disc_number_src, year, year_src, genre, genre_src, row_version, "
+    "first_seen_at, updated_at) "
+    "VALUES (?, ?, ?, 'present', 'audio', ?, ?, ?, "
+    "'a', 'tag', 'a', 'tag', 'a', 'tag', 't', 'tag', '1', 'tag', '1', 'tag', "
+    "'2001', 'tag', 'Rock', 'tag', 1, ?, ?)"
+)
+
+
+def _open_conn(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def _migrated(db_dir: Path) -> sqlite3.Connection:
+    path = db_dir / "library.db"
+    conn = _open_conn(path)
+    migrate(conn, path, db_dir / "backups", NOW)
+    return conn
+
+
+class MoveEnv:
+    """One on-disk library, a migrated DB and a planned move op.
+
+    ``dst_root`` is the value the op's ``params['dst_root']`` carries: ``'purge'``
+    for a purge move, ``'library'`` for the default, or ``None`` to omit the key
+    entirely (a move "without dst_root").
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        work_dir: Path,
+        purge_dir: Path,
+        src_rel: str,
+        dst_rel: str,
+        content: bytes,
+        dst_root: str | None,
+    ) -> None:
+        self.root = root
+        self.work_dir = work_dir
+        self.purge_dir = purge_dir
+        self.src_rel = src_rel
+        self.dst_rel = dst_rel
+        self.content = content
+        self.dst_root = dst_root
+        db_dir = work_dir / "db"
+        db_dir.mkdir(parents=True, exist_ok=True)
+        purge_dir.mkdir(parents=True, exist_ok=True)
+        self.conn = _migrated(db_dir)
+        src = root / src_rel
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(content)
+        st = src.stat()
+        fid = self.conn.execute(
+            _INSERT,
+            (src_rel, path_key(src_rel), src_rel, st.st_size, st.st_mtime_ns, "mp3", NOW, NOW),
+        ).lastrowid
+        self.file_id = int(fid)
+        self.size = st.st_size
+        self.mtime_ns = st.st_mtime_ns
+        self.conn.commit()
+        self.op_id = self._make_op()
+
+    def _make_op(self) -> int:
+        repo = OplogRepo(self.conn, mirror=lambda r: None, clock=lambda: NOW)
+        batch = repo.create_batch("rename", "move", "{}")
+        params = plan_move_params(self.src_rel, self.dst_rel, op_id_hint="1")
+        if self.dst_root is None:
+            params.pop("dst_root")  # a move without a dst_root key
+        else:
+            params["dst_root"] = self.dst_root
+        return repo.add_op(
+            batch,
+            self.file_id,
+            unit_seq=0,
+            step_seq=0,
+            kind="move",
+            expect=(self.src_rel, self.size, self.mtime_ns, 1),
+            params=params,
+        )
+
+    def ctx(self, fs: RealFs) -> OpContext:
+        oplog = OplogRepo(self.conn, mirror=lambda r: None, clock=lambda: NOW)
+        return OpContext(
+            root=self.root,
+            work_dir=self.work_dir,
+            purge_dir=self.purge_dir,
+            fs=fs,
+            oplog=oplog,
+            conn=self.conn,
+            clock=lambda: NOW,
+        )
+
+    def files_status(self) -> str | None:
+        row = self.conn.execute(
+            "SELECT status FROM files WHERE file_id = ?", (self.file_id,)
+        ).fetchone()
+        return row[0] if row is not None else None
+
+
+def build_env(
+    base: Path, src_rel: str, dst_rel: str, content: bytes, dst_root: str | None
+) -> MoveEnv:
+    """A fresh library, DB and planned op under ``base`` (isolated per call)."""
+    return MoveEnv(
+        base / "root", base / "work", base / "purge", src_rel, dst_rel, content, dst_root
+    )
+
+
+def get_op(env: MoveEnv) -> object:
+    return OplogRepo(env.conn, mirror=lambda r: None, clock=lambda: NOW).get(env.op_id)
+
+
+# --------------------------------------------------------------------------- #
+# purge: the move lands under the purge directory
+# --------------------------------------------------------------------------- #
+
+
+def test_purge_move_lands_under_purge_dir(tmp_path: Path) -> None:
+    env = build_env(tmp_path, "a/one.mp3", "one.mp3", b"purge-content", dst_root="purge")
+    out = run_move(get_op(env), env.ctx(RealFs()))
+    assert out.state == "committed"
+    # The file landed under the purge directory, not the library.
+    assert (env.purge_dir / "one.mp3").is_file()
+    assert (env.purge_dir / "one.mp3").read_bytes() == b"purge-content"
+    # Gone from its source, and never dropped into the library root.
+    assert not (env.root / "a/one.mp3").exists()
+    assert not (env.root / "one.mp3").exists()
+    # The row followed the destination.
+    row = env.conn.execute(
+        "SELECT path, row_version FROM files WHERE file_id = ?", (env.file_id,)
+    ).fetchone()
+    assert row["path"] == "one.mp3"
+    assert int(row["row_version"]) == 2
+
+
+def test_purge_move_into_a_new_subfolder_of_purge(tmp_path: Path) -> None:
+    env = build_env(tmp_path, "a/one.mp3", "sub/one.mp3", b"nested-purge", dst_root="purge")
+    out = run_move(get_op(env), env.ctx(RealFs()))
+    assert out.state == "committed"
+    # The missing purge subfolder is created and the file lands inside it.
+    assert (env.purge_dir / "sub/one.mp3").is_file()
+    assert (env.purge_dir / "sub/one.mp3").read_bytes() == b"nested-purge"
+    assert not (env.root / "sub/one.mp3").exists()
+
+
+# --------------------------------------------------------------------------- #
+# purge: a target that escapes the purge directory is refused, nothing touched
+# --------------------------------------------------------------------------- #
+
+
+def test_purge_target_that_escapes_is_refused_and_touches_nothing(tmp_path: Path) -> None:
+    # A destination that climbs out of the purge directory (one level above it).
+    env = build_env(tmp_path, "a/one.mp3", "../evil.mp3", b"escape-content", dst_root="purge")
+    out = run_move(get_op(env), env.ctx(RealFs()))
+    assert out.state == "failed"
+    assert out.error_code == "INVALID_INPUT"
+    # Nothing was touched: the source is intact and unmarked...
+    assert (env.root / "a/one.mp3").read_bytes() == b"escape-content"
+    assert env.files_status() == "present"
+    # ...and no file escaped outside the purge directory.
+    assert not (tmp_path / "evil.mp3").exists()
+    assert not (env.purge_dir / "evil.mp3").exists()
+
+
+def test_purge_absolute_target_is_refused_and_touches_nothing(tmp_path: Path) -> None:
+    # An absolute destination cannot be joined under the purge directory.
+    env = build_env(tmp_path, "a/one.mp3", "/tmp/abs-escape.mp3", b"abs-escape", dst_root="purge")
+    out = run_move(get_op(env), env.ctx(RealFs()))
+    assert out.state == "failed"
+    assert out.error_code == "INVALID_INPUT"
+    assert (env.root / "a/one.mp3").read_bytes() == b"abs-escape"
+    assert not Path("/tmp/abs-escape.mp3").exists()
+
+
+# --------------------------------------------------------------------------- #
+# unchanged: a move without a purge dst_root behaves exactly as before
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("dst_root", ["library", None], ids=["library", "absent"])
+def test_move_without_purge_dst_root_unchanged(tmp_path: Path, dst_root: str | None) -> None:
+    env = build_env(tmp_path, "a/one.mp3", "a/new/one.mp3", b"stays-in-library", dst_root)
+    out = run_move(get_op(env), env.ctx(RealFs()))
+    assert out.state == "committed"
+    # The destination is under the library root, exactly as a normal move.
+    assert (env.root / "a/new/one.mp3").is_file()
+    assert (env.root / "a/new/one.mp3").read_bytes() == b"stays-in-library"
+    assert not (env.root / "a/one.mp3").exists()
+    # Nothing leaked into the purge directory.
+    assert not (env.purge_dir / "one.mp3").exists()
+    row = env.conn.execute(
+        "SELECT path, row_version FROM files WHERE file_id = ?", (env.file_id,)
+    ).fetchone()
+    assert row["path"] == "a/new/one.mp3"
+    assert int(row["row_version"]) == 2

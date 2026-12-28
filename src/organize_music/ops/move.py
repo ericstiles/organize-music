@@ -19,7 +19,7 @@ from organize_music.db import files_write
 from organize_music.ops.context import OpContext
 from organize_music.ops.oplog_repo import Operation
 from organize_music.ops.states import TERMINAL
-from organize_music.paths import is_case_only, path_key, resolve_target
+from organize_music.paths import InvalidPath, is_case_only, path_key, resolve_target
 
 _log = logging.getLogger(__name__)
 
@@ -35,6 +35,14 @@ def plan_move_params(src: str, dst: str, op_id_hint: str) -> dict[str, object]:
         folder = src.rsplit("/", 1)[0] if "/" in src else ""
         via = f"{folder}/.om-{op_id_hint}.tmp" if folder else f".om-{op_id_hint}.tmp"
     return {"src": src, "dst": dst, "via": via, "created_dirs": [], "dst_root": "library"}
+
+
+def _dest_base(ctx: OpContext, op: Operation) -> Path:
+    """The base dir the op's destination resolves under: the purge directory
+    for a ``'purge'`` ``dst_root``, else the library root (the default)."""
+    if op.params.get("dst_root") == "purge":
+        return ctx.purge_dir
+    return ctx.root
 
 
 def run_move(op: Operation, ctx: OpContext) -> Operation:
@@ -82,7 +90,15 @@ def _planned(op: Operation, ctx: OpContext) -> Operation:
     # Destination: refuse symlinks/escapes, then confirm it is free. A
     # case-only rename shares the source's own path_key, so the collision
     # check must look past the row being moved.
-    dst_path = resolve_target(ctx.root, dst_rel)
+    base = _dest_base(ctx, op)
+    try:
+        dst_path = resolve_target(base, dst_rel)
+    except InvalidPath:
+        # A purge target that escapes the purge directory is refused with the
+        # bad-target code, touching nothing; a library target still raises.
+        if op.params.get("dst_root") != "purge":
+            raise
+        return _fail(ctx, op, "INVALID_INPUT", mark_changed=False)
     if _dst_taken(ctx, op, dst_rel):
         return _fail(ctx, op, "COLLISION", mark_changed=False)
     if ctx.fs.entry_exists(dst_path.parent, dst_path.name):
@@ -99,7 +115,7 @@ def _intent(op: Operation, ctx: OpContext) -> Operation:
     created = op.params.get("created_dirs") or []
     via = op.params.get("via")
     src_path = ctx.root / op.expect_path
-    dst_path = ctx.root / op.params["dst"]
+    dst_path = _dest_base(ctx, op) / op.params["dst"]
     for d in created:
         ctx.fs.mkdir_one(Path(d))
     if via is not None:
@@ -117,7 +133,7 @@ def _intent(op: Operation, ctx: OpContext) -> Operation:
 def _staged(op: Operation, ctx: OpContext) -> Operation:
     """Finish a case-only rename: via -> dst."""
     via_path = ctx.root / op.params["via"]
-    dst_path = ctx.root / op.params["dst"]
+    dst_path = _dest_base(ctx, op) / op.params["dst"]
     ctx.fs.rename_noreplace(via_path, dst_path)
     ctx.fs.fsync_dir(dst_path.parent)
     return ctx.oplog.transition(op.op_id, "applied")
@@ -126,7 +142,7 @@ def _staged(op: Operation, ctx: OpContext) -> Operation:
 def _applied(op: Operation, ctx: OpContext) -> Operation:
     """Verify the destination, then commit the row update in one transaction."""
     dst_rel: str = op.params["dst"]
-    dst_path = ctx.root / dst_rel
+    dst_path = _dest_base(ctx, op) / dst_rel
     st = os.stat(dst_path)
     if st.st_size != op.expect_size or st.st_mtime_ns != op.expect_mtime_ns:
         return ctx.oplog.transition(
