@@ -9,9 +9,10 @@ left in flight:
   ``original`` -- content is never destroyed, only moved;
 * every ``files`` row whose status is ``'present'`` exists on disk with the
   size and ``mtime_ns`` the row records: at ``root / path``, or -- when
-  ``purge_dir`` is given -- at ``purge_dir / path`` (a completed purge move
-  keeps its row ``'present'`` and parks the file in the purge folder mirroring
-  the path);
+  ``purge_dir`` is given -- at ``purge_dir / path``;
+* every parked row (``purged_at`` set: a completed purge move) exists in the
+  purge folder mirroring ``last_path``, with the size and ``mtime_ns`` the
+  row records (PLAN 6.9: the record survives; nothing breaks);
 * no ``operations`` row is in an in-flight (ACTIVE) state -- the operation
   ended, it did not stall.
 """
@@ -71,9 +72,10 @@ def assert_consistent(
 ) -> None:
     """Assert the library is consistent at rest after a crash and recovery.
 
-    ``purge_dir``, when given, is accepted as a ``'present'`` row's file
-    location too: a completed purge move keeps the row ``'present'`` but parks
-    the file in the purge folder mirroring the path.  Raises
+    ``purge_dir``, when given, is where parked rows (``purged_at`` set:
+    completed purge moves) keep their file, mirroring ``last_path``; it is
+    also accepted as a ``'present'`` row's file location (the pre-2yq shape
+    of a completed purge move).  Raises
     :class:`AssertionError` with a specific reason when any invariant is
     violated, and returns normally when all hold.
     """
@@ -88,9 +90,9 @@ def assert_consistent(
             f"content lost after crash/recovery; hashes no longer present on disk: {dict(missing)}"
         )
 
-    # 2. Every 'present' row matches a file on disk by size and mtime_ns.  When
-    #    a purge directory is given, the file may sit there mirroring the path
-    #    (a completed purge move keeps its row 'present').
+    # 2. Every 'present' row matches a file on disk by size and mtime_ns.
+    #    When a purge directory is given, the file may sit there mirroring
+    #    the path (the pre-2yq shape of a completed purge move).
     rows = conn.execute(
         "SELECT path, size, mtime_ns FROM files WHERE status = 'present'"
     ).fetchall()
@@ -116,7 +118,28 @@ def assert_consistent(
                 f"recorded {expect_mtime}"
             )
 
-    # 3. No operation is left in flight.
+    # 3. Every parked row (purged_at set: a completed purge move) matches the
+    #    file in the purge folder mirroring last_path, by size and mtime_ns.
+    if purge_dir is not None:
+        parked = conn.execute(
+            "SELECT last_path, size, mtime_ns FROM files WHERE purged_at IS NOT NULL"
+        ).fetchall()
+        for row in parked:
+            rel = row[0]
+            target = Path(purge_dir) / rel
+            if not target.is_file():
+                raise AssertionError(f"parked row {rel!r} has no file on disk at {target}")
+            stat = target.stat()
+            if stat.st_size != row[1]:
+                raise AssertionError(
+                    f"parked row {rel!r} size on disk {stat.st_size} != recorded {row[1]}"
+                )
+            if stat.st_mtime_ns != row[2]:
+                raise AssertionError(
+                    f"parked row {rel!r} mtime_ns on disk {stat.st_mtime_ns} != recorded {row[2]}"
+                )
+
+    # 4. No operation is left in flight.
     placeholders = ",".join("?" for _ in _ACTIVE_STATES)
     active = conn.execute(
         f"SELECT op_id, state FROM operations WHERE state IN ({placeholders})",

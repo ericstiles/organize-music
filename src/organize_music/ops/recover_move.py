@@ -108,9 +108,12 @@ def _dst_only(ctx: OpContext, op: Operation, dst: Path) -> Operation:
     file_id = op.file_id
     expect_version = op.expect_row_version
     dst_rel = str(op.params["dst"])
+    parked = op.params.get("dst_root") == "purge"
 
     def update(conn: object) -> None:
-        files_write.update_path(conn, file_id, expect_version, dst_rel, size, mtime_ns, now)
+        files_write.update_path(
+            conn, file_id, expect_version, dst_rel, size, mtime_ns, now, parked=parked
+        )
 
     return ctx.oplog.transition(op.op_id, "committed", extra=update)
 

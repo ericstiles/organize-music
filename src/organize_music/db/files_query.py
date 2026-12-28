@@ -174,7 +174,7 @@ def _folder_pattern(folder: str) -> str:
 _SELECT = (
     "SELECT file_id, path, path_key, last_path, status, kind, size, mtime_ns, "
     "ext, row_version, artist, album, title, track_number, audio_hash, "
-    "updated_at FROM files"
+    "updated_at, purged_at FROM files"
 )
 
 
@@ -197,4 +197,5 @@ def _to_row(row: sqlite3.Row) -> FileRow:
         track_number=row["track_number"],
         audio_hash=row["audio_hash"],
         updated_at=row["updated_at"],
+        purged_at=row["purged_at"],
     )
