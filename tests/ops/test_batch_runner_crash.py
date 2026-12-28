@@ -5,7 +5,10 @@ a 3-unit batch is run against a :class:`~support.faulty_fs.FaultyFs` that cuts
 power at every filesystem call (``before`` and ``after``), the surviving active
 ops are driven to a terminal state by :func:`recover_all`, and
 :func:`assert_consistent` confirms the library is consistent at rest (no content
-lost, every present row matches disk, nothing left in flight).
+lost, every present row matches disk, nothing left in flight).  The shapes
+include a purged original (organize_music-71d): a unit whose destination
+mirrors its source under the purge directory, whose crashed move recovery must
+repair rather than leave for a human.
 """
 
 from __future__ import annotations
@@ -127,11 +130,13 @@ class CrashEnv:
         run_batch(self.batch_id, self.ctx(fs), self.job_ctx())
 
 
-# The batch shapes the matrix sweeps: three audio units, and two audio units
-# plus a library-destination art unit (exercises the art rule at batch scale).
-# A purged original is deliberately left out: ``assert_consistent`` checks
-# present rows against the library root, and crash recovery of a purged move is
-# a separate concern (see the finding in the PR body).
+# The batch shapes the matrix sweeps: three audio units, two audio units plus
+# a library-destination art unit (exercises the art rule at batch scale), and
+# two audio units plus a purged original -- a unit whose destination mirrors
+# its source under the purge directory (``src == dst`` with a ``'purge'``
+# ``dst_root``, the shape ``plan_art`` persists).  ``assert_consistent``
+# checks a present row against the library root or, when given, the purge
+# folder (a completed purge move keeps its row present).
 _BATCHES: list[list[UnitSpec]] = [
     [
         ("a/1.mp3", "audio", "b/1.mp3", "library"),
@@ -143,10 +148,17 @@ _BATCHES: list[list[UnitSpec]] = [
         ("a/2.mp3", "audio", "b/2.mp3", "library"),
         ("a/cover.jpg", "art", "b/cover.jpg", "library"),
     ],
+    [
+        ("a/1.mp3", "audio", "b/1.mp3", "library"),
+        ("a/2.mp3", "audio", "a/2.mp3", "purge"),
+        ("a/3.mp3", "audio", "b/3.mp3", "library"),
+    ],
 ]
 
 
-@pytest.mark.parametrize("batch", _BATCHES, ids=["three-audio", "two-audio-one-purged-art"])
+@pytest.mark.parametrize(
+    "batch", _BATCHES, ids=["three-audio", "two-audio-one-purged-art", "one-purged-original"]
+)
 def test_crash_matrix_across_the_batch(tmp_path: Path, batch: list[UnitSpec]) -> None:
     # The starting content is known: every file we create holds ``content-<rel>``.
     original = Counter(
@@ -167,13 +179,24 @@ def test_crash_matrix_across_the_batch(tmp_path: Path, batch: list[UnitSpec]) ->
         except Exception:  # noqa: BLE001 - a non-crash error means a real bug
             raise
         # Recovery on a fresh engine against the real filesystem.
-        recover_all(env.ctx(RealFs()))
+        report = recover_all(env.ctx(RealFs()))
+        # An injected crash is a call-boundary cut, never a doubled entry, so
+        # every unit must be repaired into a safe state, not left for a human.
+        assert report.needs_attention == ()
         assert_consistent(
-            env.root, env.conn, extra_dirs=(env.purge_dir, env.work_dir), original=original
+            env.root,
+            env.conn,
+            extra_dirs=(env.purge_dir, env.work_dir),
+            original=original,
+            purge_dir=env.purge_dir,
         )
         # A second recovery pass is a no-op: the library is already at rest, so
         # it is still consistent and still has nothing in flight.
         recover_all(env.ctx(RealFs()))
         assert_consistent(
-            env.root, env.conn, extra_dirs=(env.purge_dir, env.work_dir), original=original
+            env.root,
+            env.conn,
+            extra_dirs=(env.purge_dir, env.work_dir),
+            original=original,
+            purge_dir=env.purge_dir,
         )
