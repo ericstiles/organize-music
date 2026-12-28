@@ -11,6 +11,7 @@ runs :func:`organize_music.ops.batch_runner.run_batch`.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from pathlib import Path
@@ -362,9 +363,28 @@ def test_unmounted_library_refuses_with_library_not_mounted(
     assert env.draft_row() is not None  # not consumed
 
 
-def test_no_library_configured_fails_internal(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mount_declared", [False, True], ids=["mount-check-off", "mount-check-on"])
+def test_no_library_configured_fails_internal(
+    tmp_path: Path,
+    mount_declared: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing library fails INTERNAL regardless of the mount gate.
+
+    Host-independent by construction: the mount flag is set explicitly so
+    the host's config cannot leak in, and ``library`` is forced to ``None``
+    on the built config -- ``load_config`` skips ``None`` overrides, so a
+    host's ``MUSIC_LIB`` or config file must not supply a library. With the
+    mount check off the gate is skipped; with it on the tmp library is
+    declared mounted (``os.path.ismount`` patched), so the gate is satisfied
+    and the library check is what actually fires.
+    """
     env = HandlerEnv(tmp_path)
-    result = handler(env.job_ctx(), env.config(library=None))
+    monkeypatch.setattr("os.path.ismount", lambda path: mount_declared)
+    config = dataclasses.replace(
+        env.config(library_mount_is_mount_point=mount_declared), library=None
+    )
+    result = handler(env.job_ctx(), config)
     assert result.state == "failed"
     assert result.error is not None
     assert result.error[0] == "INTERNAL"
