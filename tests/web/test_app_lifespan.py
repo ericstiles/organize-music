@@ -73,3 +73,13 @@ def test_app_boot_without_database_still_serves(tmp_path: Path) -> None:
         resp = client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json()["db"] is False
+
+
+def test_app_registers_scan_hash_and_batch_handlers(tmp_path: Path) -> None:
+    # The batch job handler is registered on the worker (P4-4): a queued
+    # 'batch' job claims the confirmed-draft path, not 'unknown job kind'.
+    state_dir = _migrated_state_dir(tmp_path)
+    overrides = {"state_dir": state_dir, "library_mount": tmp_path}
+    app = create_app(load_config(None, overrides=overrides))
+    worker = app.state.job_worker
+    assert set(worker._handlers) == {"scan", "hash", "batch"}
