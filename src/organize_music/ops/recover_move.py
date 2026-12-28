@@ -4,12 +4,15 @@ After a crash, every non-terminal move must be finished or undone safely:
 :func:`recover_move` applies the §6.2 recovery table row by row.  S, V and D
 mean that an entry exists at the op's ``src``, ``via`` and ``dst`` names,
 checked with :meth:`FsOps.entry_exists` on the *exact* names (a case-only
-rename that finished shows D only).  The one action that removes anything is
-restricted to the rows where exactly one name exists, and whenever two of the
-three names exist at once nothing is removed: an exFAT power cut between
-writing the new directory entry and clearing the old one leaves two entries
-sharing one cluster chain, and deleting one frees the other's data.  Such
-states, like every other ambiguity, stop for a human as ``needs_attention``.
+rename that finished shows D only).  The ``dst`` name resolves under the op's
+destination base (``move._dest_base``): a ``'purge'`` move's destination
+lives under the purge directory, not the library root.  The one action that
+removes anything is restricted to the rows where exactly one name exists, and
+whenever two of the three names exist at once nothing is removed: an exFAT
+power cut between writing the new directory entry and clearing the old one
+leaves two entries sharing one cluster chain, and deleting one frees the
+other's data.  Such states, like every other ambiguity, stop for a human as
+``needs_attention``.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from pathlib import Path
 
 from organize_music.db import files_write
 from organize_music.ops.context import OpContext
-from organize_music.ops.move import run_move
+from organize_music.ops.move import _dest_base, run_move
 from organize_music.ops.oplog_repo import Operation
 from organize_music.ops.states import TERMINAL, is_allowed
 
@@ -43,9 +46,14 @@ def recover_move(op: Operation, ctx: OpContext) -> Operation:
 
 
 def _recover_active(op: Operation, ctx: OpContext) -> Operation:
-    """The §6.2 recovery table for a move in ``intent``, ``staged`` or ``applied``."""
+    """The §6.2 recovery table for a move in ``intent``, ``staged`` or ``applied``.
+
+    ``dst`` resolves under the op's destination base (``move._dest_base``: the
+    purge directory for a ``'purge'`` ``dst_root``, else the library root);
+    ``via`` always sits in the source folder under the library root.
+    """
     src = ctx.root / str(op.params["src"])
-    dst = ctx.root / str(op.params["dst"])
+    dst = _dest_base(ctx, op) / str(op.params["dst"])
     via_rel = op.params.get("via")
     via = ctx.root / str(via_rel) if via_rel is not None else None
 

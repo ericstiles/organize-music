@@ -7,8 +7,11 @@ left in flight:
 * the multiset of file-content hashes under ``root`` and every ``extra_dir``
   (the purge folder and the scratch ``tmp/``) still *contains* every hash in
   ``original`` -- content is never destroyed, only moved;
-* every ``files`` row whose status is ``'present'`` exists on disk at
-  ``root / path`` with the size and ``mtime_ns`` the row records;
+* every ``files`` row whose status is ``'present'`` exists on disk with the
+  size and ``mtime_ns`` the row records: at ``root / path``, or -- when
+  ``purge_dir`` is given -- at ``purge_dir / path`` (a completed purge move
+  keeps its row ``'present'`` and parks the file in the purge folder mirroring
+  the path);
 * no ``operations`` row is in an in-flight (ACTIVE) state -- the operation
   ended, it did not stall.
 """
@@ -64,10 +67,14 @@ def assert_consistent(
     conn: sqlite3.Connection,
     extra_dirs: Sequence[Path],
     original: Counter[str],
+    purge_dir: Path | None = None,
 ) -> None:
     """Assert the library is consistent at rest after a crash and recovery.
 
-    Raises :class:`AssertionError` with a specific reason when any invariant is
+    ``purge_dir``, when given, is accepted as a ``'present'`` row's file
+    location too: a completed purge move keeps the row ``'present'`` but parks
+    the file in the purge folder mirroring the path.  Raises
+    :class:`AssertionError` with a specific reason when any invariant is
     violated, and returns normally when all hold.
     """
     root = Path(root)
@@ -81,7 +88,9 @@ def assert_consistent(
             f"content lost after crash/recovery; hashes no longer present on disk: {dict(missing)}"
         )
 
-    # 2. Every 'present' row matches the file on disk by size and mtime_ns.
+    # 2. Every 'present' row matches a file on disk by size and mtime_ns.  When
+    #    a purge directory is given, the file may sit there mirroring the path
+    #    (a completed purge move keeps its row 'present').
     rows = conn.execute(
         "SELECT path, size, mtime_ns FROM files WHERE status = 'present'"
     ).fetchall()
@@ -89,9 +98,13 @@ def assert_consistent(
         rel = row[0]
         expect_size = row[1]
         expect_mtime = row[2]
-        target = root / rel
-        if not target.is_file():
-            raise AssertionError(f"present row {rel!r} has no file on disk at {target}")
+        candidates = [root / rel]
+        if purge_dir is not None:
+            candidates.append(Path(purge_dir) / rel)
+        target = next((c for c in candidates if c.is_file()), None)
+        if target is None:
+            where = " or ".join(str(c) for c in candidates)
+            raise AssertionError(f"present row {rel!r} has no file on disk at {where}")
         stat = target.stat()
         if stat.st_size != expect_size:
             raise AssertionError(

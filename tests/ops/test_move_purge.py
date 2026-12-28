@@ -6,6 +6,12 @@ directory: the destination is validated by ``paths.resolve_target`` against the
 purge directory, so a target that would escape it is refused with the
 bad-target code (``INVALID_INPUT``) and touches nothing. Every other ``dst_root``
 (the default ``'library'``, or an absent key) behaves exactly as before.
+
+The final section covers crash recovery of a purge move
+(organize_music-71d): a purged original (``src == dst``, the shape ``plan_art``
+persists) that crashes at either side of its rename must be repaired into one
+of the two safe states library moves end in -- rolled back (file at the source,
+row present) or completed (file in the purge folder, row committed).
 """
 
 from __future__ import annotations
@@ -13,15 +19,18 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from support.faulty_fs import FaultyFs, SimulatedCrash
 
 from organize_music.db import migrate
 from organize_music.fsops.protocol import RealFs
 from organize_music.ops.context import OpContext
 from organize_music.ops.move import plan_move_params, run_move
 from organize_music.ops.oplog_repo import OplogRepo
+from organize_music.ops.recover import RecoveryReport, recover_all
 from organize_music.paths import path_key
 
 NOW = "2026-03-01T00:00:00Z"
@@ -302,3 +311,142 @@ def test_move_without_purge_dst_root_unchanged(tmp_path: Path, dst_root: str | N
     ).fetchone()
     assert row["path"] == "a/new/one.mp3"
     assert int(row["row_version"]) == 2
+
+
+# --------------------------------------------------------------------------- #
+# crash recovery of a purge move (organize_music-71d)
+# --------------------------------------------------------------------------- #
+#
+# A purged original is a purge move whose destination mirrors its source
+# (``src == dst`` under the purge directory, the shape ``plan_art`` persists
+# for a purged unit).  A crash at either side of its rename must be repaired
+# into one of the two safe states library moves end in: rolled back (file at
+# the source, row present) or completed (file in the purge folder, row
+# committed against the mirrored path).
+
+
+# The FsOps method surface a wrapper may intercept (mirrors the names
+# ``support.faulty_fs`` dispatches).
+_FS_SURFACE = frozenset(
+    {
+        "rename_noreplace",
+        "fsync_file",
+        "fsync_dir",
+        "mkdir_one",
+        "rmdir_if_empty",
+        "copy_new",
+        "discard_temp",
+        "entry_exists",
+        "same_device",
+    }
+)
+
+
+class _SpyFs:
+    """An :class:`FsOps`-shaped wrapper that records each call's name.
+
+    Forwards every call to a :class:`RealFs` and appends the call's name to
+    ``names``, so a crash test can target a specific call (the rename) by
+    number without hard-coding the call sequence.
+    """
+
+    def __init__(self) -> None:
+        self.inner = RealFs()
+        self.names: list[str] = []
+
+    def __getattr__(self, name: str) -> Callable[..., object]:
+        if name not in _FS_SURFACE:
+            raise AttributeError(name)
+
+        def call(*args: object, **kwargs: object) -> object:
+            self.names.append(name)
+            return getattr(self.inner, name)(*args, **kwargs)
+
+        return call
+
+
+def _rename_call_index(base: Path, rel: str) -> int:
+    """The 1-based index of the ``rename_noreplace`` call in a purged original.
+
+    A throwaway env runs the same move against a name-recording wrapper, so the
+    index stays correct if the call sequence ever changes shape.
+    """
+    env = build_env(base, rel, rel, b"seed", dst_root="purge")
+    spy = _SpyFs()
+    run_move(get_op(env), env.ctx(spy))
+    assert spy.names.count("rename_noreplace") == 1
+    return spy.names.index("rename_noreplace") + 1
+
+
+def _state_snapshot(env: MoveEnv) -> tuple[tuple[tuple[object, ...], ...], ...]:
+    """The oplog and files tables as comparable tuples (a no-op check)."""
+    ops = env.conn.execute("SELECT * FROM operations ORDER BY op_id").fetchall()
+    files = env.conn.execute("SELECT * FROM files ORDER BY file_id").fetchall()
+    return (tuple(tuple(r) for r in ops), tuple(tuple(r) for r in files))
+
+
+def test_purge_original_crashing_after_the_rename_recovers(tmp_path: Path) -> None:
+    """A crash right after the rename: recovery completes the move."""
+    rel = "Artist/Album/01 Track.mp3"
+    env = build_env(tmp_path / "case", rel, rel, b"purge-crash", dst_root="purge")
+    rename_at = _rename_call_index(tmp_path / "seed", rel)
+    fault = FaultyFs(RealFs(), crash_at=rename_at, when="after")
+    try:
+        run_move(get_op(env), env.ctx(fault))
+    except SimulatedCrash:
+        pass
+    # The rename persisted, the durable write after it did not: the file is in
+    # the purge folder and the op is still 'intent'.
+    assert get_op(env).state == "intent"
+    assert (env.purge_dir / rel).read_bytes() == b"purge-crash"
+    assert not (env.root / rel).exists()
+
+    report = recover_all(env.ctx(RealFs()))
+    # One consistent state: the move is committed and the row followed the file
+    # into the purge folder (the row stays 'present' at the mirrored path, the
+    # way run_move commits a finished purge move).
+    assert get_op(env).state == "committed"
+    assert report == RecoveryReport(committed=1, failed=0, needs_attention=())
+    row = env.conn.execute(
+        "SELECT path, status, row_version FROM files WHERE file_id = ?", (env.file_id,)
+    ).fetchone()
+    assert row["path"] == rel
+    assert row["status"] == "present"
+    assert int(row["row_version"]) == 2
+
+    # A second recover_all pass changes nothing: the library is at rest.
+    before = _state_snapshot(env)
+    recover_all(env.ctx(RealFs()))
+    assert _state_snapshot(env) == before
+
+
+def test_purge_original_crashing_before_the_rename_rolls_back(tmp_path: Path) -> None:
+    """A crash before the rename: recovery rolls back, the row stays present."""
+    rel = "Artist/Album/01 Track.mp3"
+    env = build_env(tmp_path / "case", rel, rel, b"purge-rollback", dst_root="purge")
+    rename_at = _rename_call_index(tmp_path / "seed", rel)
+    fault = FaultyFs(RealFs(), crash_at=rename_at, when="before")
+    try:
+        run_move(get_op(env), env.ctx(fault))
+    except SimulatedCrash:
+        pass
+    # The rename never happened: the file is at the source, the op is 'intent'.
+    assert get_op(env).state == "intent"
+    assert (env.root / rel).read_bytes() == b"purge-rollback"
+
+    report = recover_all(env.ctx(RealFs()))
+    # Rolled back: the op failed without touching the row; the file stays at the
+    # source and the row stays 'present'.
+    assert get_op(env).state == "failed"
+    assert get_op(env).error_code == "INTERRUPTED"
+    assert report == RecoveryReport(committed=0, failed=1, needs_attention=())
+    assert (env.root / rel).read_bytes() == b"purge-rollback"
+    assert env.files_status() == "present"
+    row = env.conn.execute(
+        "SELECT path, row_version FROM files WHERE file_id = ?", (env.file_id,)
+    ).fetchone()
+    assert row["path"] == rel
+    assert int(row["row_version"]) == 1
+    # Nothing was left behind in the purge folder.
+    assert not (env.purge_dir / rel).exists()
+    assert not (env.purge_dir / "Artist").exists()
