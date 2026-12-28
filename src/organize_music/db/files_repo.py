@@ -46,7 +46,13 @@ _RAW_COLUMNS = ("raw_tags", "read_error", "duration_seconds", "bitrate_kbps")
 
 @dataclass(frozen=True)
 class FileRow:
-    """One row of the ``files`` table, as the web page and move op consume it."""
+    """One row of the ``files`` table, as the web page and move op consume it.
+
+    ``purged_at`` is set on a parked (purged-original) row: its file sits in
+    the purge folder mirroring ``last_path`` (the row is in the ``'gone'``
+    shape with ``path``/``path_key`` NULL, so it yields the library's
+    collision key); every other row has it ``None``.
+    """
 
     file_id: int
     path: str | None
@@ -64,6 +70,7 @@ class FileRow:
     track_number: str | int | None
     audio_hash: str | None
     updated_at: str | None = None
+    purged_at: str | None = None
 
 
 class FilesRepo:
@@ -136,7 +143,7 @@ class FilesRepo:
 _SELECT = (
     "SELECT file_id, path, path_key, last_path, status, kind, size, mtime_ns, "
     "ext, row_version, artist, album, title, track_number, audio_hash, "
-    "updated_at FROM files"
+    "updated_at, purged_at FROM files"
 )
 
 
@@ -159,4 +166,5 @@ def _to_row(row: sqlite3.Row) -> FileRow:
         track_number=row["track_number"],
         audio_hash=row["audio_hash"],
         updated_at=row["updated_at"],
+        purged_at=row["purged_at"],
     )

@@ -11,7 +11,8 @@ The final section covers crash recovery of a purge move
 (organize_music-71d): a purged original (``src == dst``, the shape ``plan_art``
 persists) that crashes at either side of its rename must be repaired into one
 of the two safe states library moves end in -- rolled back (file at the source,
-row present) or completed (file in the purge folder, row committed).
+row present) or completed (file in the purge folder, row parked: gone status,
+yielded path_key, the mirrored path in last_path, purged_at set).
 """
 
 from __future__ import annotations
@@ -198,11 +199,18 @@ def test_purge_move_lands_under_purge_dir(tmp_path: Path) -> None:
     # Gone from its source, and never dropped into the library root.
     assert not (env.root / "a/one.mp3").exists()
     assert not (env.root / "one.mp3").exists()
-    # The row followed the destination.
+    # The row is parked: the relative path is recorded in last_path, the
+    # path_key is yielded, the status is 'gone' and purged_at is set.
     row = env.conn.execute(
-        "SELECT path, row_version FROM files WHERE file_id = ?", (env.file_id,)
+        "SELECT path, path_key, last_path, status, purged_at, row_version "
+        "FROM files WHERE file_id = ?",
+        (env.file_id,),
     ).fetchone()
-    assert row["path"] == "one.mp3"
+    assert row["path"] is None
+    assert row["path_key"] is None
+    assert row["last_path"] == "one.mp3"
+    assert row["status"] == "gone"
+    assert row["purged_at"] == NOW
     assert int(row["row_version"]) == 2
 
 
@@ -214,6 +222,15 @@ def test_purge_move_into_a_new_subfolder_of_purge(tmp_path: Path) -> None:
     assert (env.purge_dir / "sub/one.mp3").is_file()
     assert (env.purge_dir / "sub/one.mp3").read_bytes() == b"nested-purge"
     assert not (env.root / "sub/one.mp3").exists()
+    # The row is parked against the mirrored path under the subfolder.
+    row = env.conn.execute(
+        "SELECT path, last_path, status, purged_at FROM files WHERE file_id = ?",
+        (env.file_id,),
+    ).fetchone()
+    assert row["path"] is None
+    assert row["last_path"] == "sub/one.mp3"
+    assert row["status"] == "gone"
+    assert row["purged_at"] == NOW
 
 
 # --------------------------------------------------------------------------- #
@@ -321,8 +338,9 @@ def test_move_without_purge_dst_root_unchanged(tmp_path: Path, dst_root: str | N
 # (``src == dst`` under the purge directory, the shape ``plan_art`` persists
 # for a purged unit).  A crash at either side of its rename must be repaired
 # into one of the two safe states library moves end in: rolled back (file at
-# the source, row present) or completed (file in the purge folder, row
-# committed against the mirrored path).
+# the source, row present) or completed (file in the purge folder, row in the
+# parked representation: gone status, yielded path_key, the relative path in
+# last_path, purged_at set).
 
 
 # The FsOps method surface a wrapper may intercept (mirrors the names
@@ -402,16 +420,21 @@ def test_purge_original_crashing_after_the_rename_recovers(tmp_path: Path) -> No
     assert not (env.root / rel).exists()
 
     report = recover_all(env.ctx(RealFs()))
-    # One consistent state: the move is committed and the row followed the file
-    # into the purge folder (the row stays 'present' at the mirrored path, the
-    # way run_move commits a finished purge move).
+    # One consistent state: the move is committed and the row is parked the
+    # way run_move commits a finished purge move (gone status, yielded
+    # path_key, the mirrored path in last_path, purged_at set).
     assert get_op(env).state == "committed"
     assert report == RecoveryReport(committed=1, failed=0, needs_attention=())
     row = env.conn.execute(
-        "SELECT path, status, row_version FROM files WHERE file_id = ?", (env.file_id,)
+        "SELECT path, path_key, last_path, status, purged_at, row_version "
+        "FROM files WHERE file_id = ?",
+        (env.file_id,),
     ).fetchone()
-    assert row["path"] == rel
-    assert row["status"] == "present"
+    assert row["path"] is None
+    assert row["path_key"] is None
+    assert row["last_path"] == rel
+    assert row["status"] == "gone"
+    assert row["purged_at"] == NOW
     assert int(row["row_version"]) == 2
 
     # A second recover_all pass changes nothing: the library is at rest.
@@ -443,9 +466,12 @@ def test_purge_original_crashing_before_the_rename_rolls_back(tmp_path: Path) ->
     assert (env.root / rel).read_bytes() == b"purge-rollback"
     assert env.files_status() == "present"
     row = env.conn.execute(
-        "SELECT path, row_version FROM files WHERE file_id = ?", (env.file_id,)
+        "SELECT path, row_version, purged_at FROM files WHERE file_id = ?", (env.file_id,)
     ).fetchone()
     assert row["path"] == rel
+    # The rollback touched the row's path only through the precondition check;
+    # it never parked the row.
+    assert row["purged_at"] is None
     assert int(row["row_version"]) == 1
     # Nothing was left behind in the purge folder.
     assert not (env.purge_dir / rel).exists()

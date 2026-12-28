@@ -144,7 +144,11 @@ def _staged(op: Operation, ctx: OpContext) -> Operation:
 
 
 def _applied(op: Operation, ctx: OpContext) -> Operation:
-    """Verify the destination, then commit the row update in one transaction."""
+    """Verify the destination, then commit the row update in one transaction.
+
+    A ``'purge'`` move parks the row instead of moving it (PLAN §6.9): gone
+    status, yielded path_key, the mirrored path in last_path, purged_at set.
+    """
     dst_rel: str = op.params["dst"]
     dst_path = _dest_base(ctx, op) / dst_rel
     st = os.stat(dst_path)
@@ -157,9 +161,12 @@ def _applied(op: Operation, ctx: OpContext) -> Operation:
     mtime_ns = st.st_mtime_ns
     expect_version = op.expect_row_version
     file_id = op.file_id
+    parked = op.params.get("dst_root") == "purge"
 
     def update(conn: object) -> None:
-        files_write.update_path(conn, file_id, expect_version, dst_rel, size, mtime_ns, now)
+        files_write.update_path(
+            conn, file_id, expect_version, dst_rel, size, mtime_ns, now, parked=parked
+        )
 
     return ctx.oplog.transition(op.op_id, "committed", extra=update)
 

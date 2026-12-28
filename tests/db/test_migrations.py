@@ -115,13 +115,13 @@ def objects(conn: sqlite3.Connection) -> set[tuple[str, str]]:
     return {(r["type"], r["name"]) for r in rows}
 
 
-def test_fresh_db_reaches_version_2_with_all_schema_objects(tmp_path):
+def test_fresh_db_reaches_version_3_with_all_schema_objects(tmp_path):
     path = tmp_path / "library.db"
     conn = open_conn(path)
     try:
         version = migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z")
-        assert version == 2
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert version == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         present = objects(conn)
         # Tables from PLAN §5.
         for table in ("settings", "files", "batches", "operations", "events", "jobs"):
@@ -142,20 +142,20 @@ def test_fresh_db_reaches_version_2_with_all_schema_objects(tmp_path):
         conn.close()
 
 
-def test_fresh_db_reaches_version_2_with_fingerprint_columns(tmp_path):
-    """A fresh DB migrates to v2 and files gains the fingerprint columns.
+def test_fresh_db_reaches_version_3_with_fingerprint_columns(tmp_path):
+    """A fresh DB migrates to v3 and files gains the fingerprint columns.
 
-    The shipped dir now holds 0002_fingerprint, so a fresh DB lands on
-    ``user_version`` 2 with ``fingerprint``, ``fingerprint_size`` and
-    ``fingerprint_mtime_ns`` present. All three are nullable with no
+    The shipped dir now holds 0002_fingerprint and 0003_purged, so a fresh
+    DB lands on ``user_version`` 3 with ``fingerprint``, ``fingerprint_size``
+    and ``fingerprint_mtime_ns`` present. All three are nullable with no
     default, so rows that exist when 0002 applies keep NULL.
     """
     path = tmp_path / "library.db"
     conn = open_conn(path)
     try:
         version = migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z")
-        assert version == 2
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert version == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         cols = files_columns(conn)
         assert {
             "fingerprint",
@@ -183,7 +183,7 @@ def test_fresh_db_reaches_version_2_with_fingerprint_columns(tmp_path):
             )
             file_id = insert_file(conn2)
             assert fingerprint_columns(conn2) == set()
-            assert migrate(conn2, v1_path, tmp_path / "backups", "2026-01-02T00:00:00Z") == 2
+            assert migrate(conn2, v1_path, tmp_path / "backups", "2026-01-02T00:00:00Z") == 3
             row = conn2.execute(
                 "SELECT fingerprint, fingerprint_size, fingerprint_mtime_ns "
                 "FROM files WHERE file_id = ?",
@@ -227,12 +227,12 @@ def test_migrate_twice_is_a_noop(tmp_path):
     path = tmp_path / "library.db"
     conn = open_conn(path)
     try:
-        assert migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z") == 2
+        assert migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z") == 3
         before = conn.execute("PRAGMA user_version").fetchone()[0]
         second = migrate(conn, path, tmp_path / "backups", "2026-01-02T00:00:00Z")
-        assert second == 2
+        assert second == 3
         after = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert before == after == 2
+        assert before == after == 3
     finally:
         conn.close()
 
@@ -356,6 +356,11 @@ def _copy_shipped_0001(dir: Path) -> None:
     (dir / "0001_initial.sql").write_text(available()[0][1], encoding="utf-8")
 
 
+def _copy_shipped_0003(dir: Path) -> None:
+    """Write the real 0003_purged.sql into a temp migrations dir."""
+    (dir / "0003_purged.sql").write_text(available()[2][1], encoding="utf-8")
+
+
 def _fake_0002(dir: Path) -> None:
     """Add a trivial second migration to a temp migrations dir."""
     (dir / "0002_fake.sql").write_text("CREATE TABLE marker_0002 (x INTEGER);\n", encoding="utf-8")
@@ -366,23 +371,26 @@ def test_fresh_db_records_yoyo_migration_and_checksum(tmp_path):
     conn = open_conn(path)
     try:
         migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z")
-        # yoyo's own record of the applied migrations (0001 + the shipped 0002).
+        # yoyo's own record of the applied migrations (0001, 0002 and 0003).
         yoyo_rows = conn.execute("SELECT migration_id FROM _yoyo_migration").fetchall()
         assert [r["migration_id"] for r in yoyo_rows] == [
             "0001_initial",
             "0002_fingerprint",
+            "0003_purged",
         ]
         # The applied versions are reflected in PRAGMA user_version.
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         # The runner's content checksum table.
         checks = conn.execute("SELECT migration_id, sha256 FROM migration_checksums").fetchall()
         by_id = {r["migration_id"]: r["sha256"] for r in checks}
-        assert set(by_id) == {"0001_initial", "0002_fingerprint"}
+        assert set(by_id) == {"0001_initial", "0002_fingerprint", "0003_purged"}
         # Each stored checksum is the sha256 of its shipped file's bytes.
         shipped = available()[0][1].encode("utf-8")
         assert by_id["0001_initial"] == hashlib.sha256(shipped).hexdigest()
         shipped_0002 = available()[1][1].encode("utf-8")
         assert by_id["0002_fingerprint"] == hashlib.sha256(shipped_0002).hexdigest()
+        shipped_0003 = available()[2][1].encode("utf-8")
+        assert by_id["0003_purged"] == hashlib.sha256(shipped_0003).hexdigest()
     finally:
         conn.close()
 
@@ -392,14 +400,14 @@ def test_migrate_twice_takes_no_backup(tmp_path):
     backups = tmp_path / "backups"
     conn = open_conn(path)
     try:
-        assert migrate(conn, path, backups, "2026-01-01T00:00:00Z") == 2
+        assert migrate(conn, path, backups, "2026-01-01T00:00:00Z") == 3
         first = list(backups.iterdir()) if backups.exists() else []
-        # Second migrate: nothing pending, so no new backup and still version 2.
-        assert migrate(conn, path, backups, "2026-01-02T00:00:00Z") == 2
+        # Second migrate: nothing pending, so no new backup and still version 3.
+        assert migrate(conn, path, backups, "2026-01-02T00:00:00Z") == 3
         second = list(backups.iterdir()) if backups.exists() else []
         assert first == second  # no backups on either call
         # No extra yoyo migration row was created.
-        assert conn.execute("SELECT COUNT(*) FROM _yoyo_migration").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM _yoyo_migration").fetchone()[0] == 3
     finally:
         conn.close()
 
@@ -761,7 +769,7 @@ def test_yoyo_backend_connection_is_closed(tmp_path):
         get_backend.return_value = fake_backend
 
         result = migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z")
-        assert result == 2
+        assert result == 3
         # The backend's connection was closed by migrate() ...
         assert closed["n"] >= 1
         # ... and it is really closed: executing on it now fails.
@@ -819,7 +827,7 @@ def test_missing_checksum_row_is_backfilled_with_warning(tmp_path, caplog):
 
         with caplog.at_level(logging.WARNING, logger="organize_music.db.migrations"):
             again = migrate(conn, path, tmp_path / "backups", "2026-01-01T00:00:00Z")
-        assert again == 2
+        assert again == 3
         # The row was backfilled with the current file's hash.
         row = conn.execute(
             "SELECT sha256 FROM migration_checksums WHERE migration_id = '0001_initial'"
@@ -1249,9 +1257,9 @@ def test_v1_db_backups_before_the_real_0002_applies(tmp_path):
         _copy_shipped_0001(only_0001)
         assert migrate(conn, path, backups, now, migrations_dir=only_0001) == 1
 
-        # The shipped dir applies the real 0002: user_version 1 > 0, so a
-        # backup is taken BEFORE it applies.
-        assert migrate(conn, path, backups, now) == 2
+        # The shipped dir applies the real 0002 and 0003: user_version 1 > 0,
+        # so a backup is taken BEFORE they apply.
+        assert migrate(conn, path, backups, now) == 3
         backup = backups / f"library-v1-{now}.db"
         assert backup.exists()
         # The backup predates 0002: its files table has none of the three
@@ -1284,14 +1292,16 @@ def test_edited_applied_0002_raises_migration_changed(tmp_path):
     path = tmp_path / "library.db"
     conn = open_conn(path)
     backups = tmp_path / "backups"
-    # A fresh DB through the shipped dir: both migrations apply and their
+    # A fresh DB through the shipped dir: all migrations apply and their
     # checksum rows are recorded (a fresh DB takes no backup).
-    assert migrate(conn, path, backups, "2026-01-01T00:00:00Z") == 2
+    assert migrate(conn, path, backups, "2026-01-01T00:00:00Z") == 3
 
     # Now "edit" 0002_fingerprint.sql after it was applied: a migrations dir
     # with the real 0001 plus the shipped 0002 with one comment line
     # appended. Same filename, same SQL effect -- only the content checksum
-    # differs.
+    # differs. The unedited 0003 stays in the dir: without it the call would
+    # be refused as SchemaTooNew (a version-3 DB against version-2 code)
+    # before the checksum check runs.
     edited_dir = tmp_path / "migrations"
     edited_dir.mkdir()
     _copy_shipped_0001(edited_dir)
@@ -1299,6 +1309,7 @@ def test_edited_applied_0002_raises_migration_changed(tmp_path):
         available()[1][1].rstrip("\n") + "\n-- edited after it applied\n",
         encoding="utf-8",
     )
+    _copy_shipped_0003(edited_dir)
     # Snapshot AFTER the setup writes: the refused call must leave the file
     # byte-identical.
     db_bytes = path.read_bytes()
