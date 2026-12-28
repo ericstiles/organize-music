@@ -103,10 +103,14 @@ def _planned(op: Operation, ctx: OpContext) -> Operation:
         return _fail(ctx, op, "COLLISION", mark_changed=False)
     if ctx.fs.entry_exists(dst_path.parent, dst_path.name):
         return _fail(ctx, op, "COLLISION", mark_changed=False)
-    if not ctx.fs.same_device(src_path, _existing_ancestor(ctx.root, dst_path)):
+    # Both walks bound at the destination base, not ``ctx.root`` (a purge
+    # target lives outside the library root, so the old bound would check
+    # the wrong device and create the missing purge directory); a missing
+    # base yields a non-existent ancestor, so the check is skipped then.
+    ancestor = _existing_ancestor(base, dst_path)
+    if ancestor.exists() and not ctx.fs.same_device(src_path, ancestor):
         return _fail(ctx, op, "CROSS_DEVICE", mark_changed=False)
-
-    params = {**op.params, "created_dirs": _missing_parents(ctx.root, dst_path)}
+    params = {**op.params, "created_dirs": _missing_parents(base, dst_path)}
     return ctx.oplog.transition(op.op_id, "intent", params=params)
 
 
