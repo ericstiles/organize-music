@@ -8,8 +8,9 @@ hidden ``snapshot_id`` field filled from the query string).
 with ``naming_vocab.validate_template`` (an InvalidTemplate re-renders the
 form with 422 INVALID_INPUT), then plans the selection, saves the units as a
 draft in the scratch database and renders ``preview.html``
-(:mod:`~organize_music.web.rename_preview_store`; the confirm route comes in
-organize_music-dnl.14.2).
+(:mod:`~organize_music.web.rename_preview_store`). The confirm route is
+mounted from :mod:`~organize_music.web.rename_confirm_batch` (the module is
+split off by the file-size limit; organize_music-dnl.14.2).
 """
 
 from __future__ import annotations
@@ -25,9 +26,11 @@ from starlette.datastructures import FormData
 from organize_music.db import drafts_db
 from organize_music.db.connection import open_reader
 from organize_music.naming_vocab import PLACEHOLDERS, InvalidTemplate, validate_template
-from organize_music.web import rename_preview_store
+from organize_music.web import rename_confirm_batch, rename_preview_store
 
 router = APIRouter()
+# The confirm side lives in its own module (file-size limit, P4-6).
+router.include_router(rename_confirm_batch.router)
 
 _LOG = logging.getLogger(__name__)
 
