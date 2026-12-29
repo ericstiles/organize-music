@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Rename by pattern{% endblock %}
+{% block content %}
+<section class="rename">
+  <h2>Rename by pattern</h2>
+  {% if error %}
+  <div class="error" data-code="{{ error.code }}">
+    <strong>{{ error.code }}</strong>: {{ error.message }}
+  </div>
+  {% endif %}
+  <form method="post" action="/batches/rename/preview">
+    <input type="hidden" name="snapshot_id" value="{{ snapshot_id }}" />
+    <label for="template">Pattern</label>
+    <input id="template" name="template" value="{{ template }}" required />
+    <button type="submit">Preview</button>
+  </form>
+  <h3>Vocabulary</h3>
+  <ul class="vocab">
+    {% for name in vocab %}
+    <li>${{ "{" ~ name ~ "}" }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

@@ -37,6 +37,7 @@ from organize_music.web import (
     routes_dupes,
     routes_files,
     routes_jobs,
+    routes_rename,
     routes_rename_one,
 )
 from organize_music.web.errors import install_handlers
@@ -119,6 +120,7 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.include_router(routes_files.router, dependencies=protected)
     app.include_router(routes_dupes.router, dependencies=protected)
     app.include_router(routes_jobs.router, dependencies=protected)
+    app.include_router(routes_rename.router, dependencies=protected)
     app.include_router(routes_rename_one.router, dependencies=protected)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
     app.add_api_route("/healthz", _healthz, methods=["GET"])
