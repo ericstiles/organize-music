@@ -693,3 +693,52 @@ def test_empty_batch_completes_without_ops(tmp_path: Path) -> None:
         0,
         0,
     )
+
+
+# --------------------------------------------------------------------------- #
+# emptied-folder reporting in the result (PLAN §6.6, P4-5)
+# --------------------------------------------------------------------------- #
+
+
+def test_batch_result_lists_a_folder_kept_for_info_files(tmp_path: Path) -> None:
+    env = BatchEnv(tmp_path, units=3)
+    (env.root / "a/info.nfo").write_text("release notes", encoding="utf-8")
+
+    result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
+
+    assert result.succeeded == 3
+    assert (env.root / "a/info.nfo").is_file()  # the folder stayed
+    # All three units emptied 'a', but the kept folder is listed once.
+    assert result.messages == ("kept folder a: holds only .nfo, .txt, .m3u",)
+
+
+def test_batch_result_has_no_messages_when_folders_empty_out(tmp_path: Path) -> None:
+    env = BatchEnv(tmp_path)
+
+    result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
+
+    assert result.succeeded == 5
+    assert result.messages == ()
+    assert not (env.root / "a").exists()  # fully emptied: removed, nothing to list
+
+
+def test_batch_result_does_not_list_a_folder_holding_real_files(tmp_path: Path) -> None:
+    env = BatchEnv(tmp_path, units=3)
+    (env.root / "a/kept.mp3").write_bytes(b"stays behind")
+
+    result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
+
+    assert result.succeeded == 3
+    assert (env.root / "a/kept.mp3").is_file()
+    assert result.messages == ()  # a folder with real content is not listed
+
+
+def test_batch_result_does_not_list_a_mixed_folder(tmp_path: Path) -> None:
+    env = BatchEnv(tmp_path, units=3)
+    (env.root / "a/info.nfo").write_text("x", encoding="utf-8")
+    (env.root / "a/kept.mp3").write_bytes(b"stays behind")
+
+    result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
+
+    assert result.succeeded == 3
+    assert result.messages == ()  # only a folder holding ONLY info files is listed
