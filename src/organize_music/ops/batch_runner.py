@@ -10,8 +10,12 @@ marks the remaining planned ops ``skipped`` and ends the batch ``stopped``;
 a cancel requested between units marks the remaining planned ops ``skipped``
 and ends the batch ``cancelled``. The runner updates the batch's counters
 and state (``completed``, ``completed_with_errors``, ``stopped``,
-``cancelled``) and reports job progress between units. Every unit is treated
-as an audio unit here; the art-unit rule arrives in organize_music-dnl.10.3.
+``cancelled``) and reports job progress between units. Art units are
+gated by ``ArtGate`` in ``ops/batch_art.py`` in addition to the stop
+and cancel rules (organize_music-dnl.10.3): the runner classifies the
+batch's units with ``classify_units`` and runs an art unit only if
+every audio unit from its source folder committed, otherwise it is
+skipped.
 """
 
 from __future__ import annotations
