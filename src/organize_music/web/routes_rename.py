@@ -1,30 +1,31 @@
-"""Rename a selection by pattern from the UI: the pattern form (PLAN §9.3 screen 3).
+"""Rename a selection by pattern from the UI: the pattern form and preview.
 
-Part 2 of 3 of the rename-by-pattern preview page (organize_music-dnl.14.6,
-itself part 1 of 4 of organize_music-dnl.14): ``GET /batches/rename`` renders
-the pattern form (a ``template`` input, the short vocabulary help list from
-:mod:`organize_music.naming_vocab`, and a hidden ``snapshot_id`` field filled
-from the query string). ``POST /batches/rename/preview`` parses the form
-(``snapshot_id``, ``template``, repeated ``override_<file_id>`` fields),
-validates the template with ``naming_vocab.validate_template`` and, when it
-raises InvalidTemplate, re-renders the form with 422 INVALID_INPUT carrying
-the message. A valid template answers a plain 501 placeholder for now; part 3
-(organize_music-dnl.14.7) replaces it with the real preview (draft save and
-``preview.html``).
+``GET /batches/rename`` renders the pattern form (a ``template`` input, the
+short vocabulary help list from :mod:`organize_music.naming_vocab`, and a
+hidden ``snapshot_id`` field filled from the query string).
+``POST /batches/rename/preview`` parses the form (``snapshot_id``,
+``template``, repeated ``override_<file_id>`` fields), validates the template
+with ``naming_vocab.validate_template`` (an InvalidTemplate re-renders the
+form with 422 INVALID_INPUT), then plans the selection, saves the units as a
+draft in the scratch database and renders ``preview.html``
+(:mod:`~organize_music.web.rename_preview_store`; the confirm route comes in
+organize_music-dnl.14.2).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
-from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.datastructures import FormData
 
+from organize_music.db import drafts_db
 from organize_music.db.connection import open_reader
 from organize_music.naming_vocab import PLACEHOLDERS, InvalidTemplate, validate_template
+from organize_music.web import rename_preview_store
 
 router = APIRouter()
 
@@ -32,13 +33,18 @@ _LOG = logging.getLogger(__name__)
 
 _OVERRIDES_PREFIX = "override_"
 
+# Selection snapshot ids are uuid4 hex strings (organize_music.db.selections).
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
-def _reader(request: Request) -> Iterator[sqlite3.Connection | None]:
+
+def _open(request: Request) -> sqlite3.Connection | None:
     """A read-only connection to library.db for one request (None if unusable).
 
-    Unusable is logged (plan §8: every error is logged): present but corrupt or
-    unreadable at warning; a missing file — the expected fresh state — at info.
-    (Same handling as routes_rename_one._reader.)
+    Unusable is logged (plan §8): corrupt or unreadable at warning, a missing
+    file — the expected fresh state — at info. The caller closes the
+    connection: a sqlite connection may only be used from the thread that
+    opened it, so the sync route and the async preview each own theirs
+    (as routes_rename_one does).
     """
     db_path = request.app.state.db_path
     conn: sqlite3.Connection | None = None
@@ -53,13 +59,7 @@ def _reader(request: Request) -> Iterator[sqlite3.Connection | None]:
         else:
             _LOG.info("library database not present: %s", db_path)
         conn = None
-    if conn is None:
-        yield None
-        return
-    try:
-        yield conn
-    finally:
-        conn.close()
+    return conn
 
 
 def _not_initialised(request: Request) -> HTMLResponse:
@@ -90,10 +90,8 @@ def _snapshot_problem(snapshot_id: str) -> str | None:
     """The error message for a missing or unreadable snapshot_id, or None."""
     if not snapshot_id.strip():
         return "snapshot_id is required: the selection snapshot id is missing"
-    try:
-        int(snapshot_id)
-    except ValueError:
-        return f"snapshot_id {snapshot_id!r} is unreadable: expected a number"
+    if not _HEX_RE.match(snapshot_id.strip()):
+        return f"snapshot_id {snapshot_id!r} is unreadable: expected hex digits"
     return None
 
 
@@ -101,7 +99,7 @@ def _parse_overrides(form: FormData) -> dict[int, str]:
     """Per-file overrides: repeated fields named override_<file_id>.
 
     A suffix that is not an integer file id is ignored (it is not an override
-    field); part 3 applies the collected overrides to the rows.
+    field); the collected overrides are applied to the rows by the preview.
     """
     overrides: dict[int, str] = {}
     for key, value in form.multi_items():
@@ -118,48 +116,65 @@ def _parse_overrides(form: FormData) -> dict[int, str]:
 @router.get("/batches/rename")
 def rename_form(
     request: Request,
-    conn: sqlite3.Connection | None = Depends(_reader),
+    conn: sqlite3.Connection | None = Depends(_open),
 ) -> Response:
     """``GET /batches/rename``: the pattern form; snapshot_id from the query string."""
-    if conn is None:
-        return _not_initialised(request)
-    snapshot_id = request.query_params.get("snapshot_id", "")
-    return _form_page(request, snapshot_id, "")
+    try:
+        if conn is None:
+            return _not_initialised(request)
+        snapshot_id = request.query_params.get("snapshot_id", "")
+        return _form_page(request, snapshot_id, "")
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 @router.post("/batches/rename/preview")
 async def rename_preview(
     request: Request,
-    conn: sqlite3.Connection | None = Depends(_reader),
 ) -> Response:
-    """``POST /batches/rename/preview``: validate the template.
+    """``POST /batches/rename/preview``: plan, save and render the preview.
 
     Parses the form (``snapshot_id``, ``template``, repeated
     ``override_<file_id>`` fields). A missing or unreadable snapshot_id, or an
-    InvalidTemplate, re-renders the form with 422 INVALID_INPUT. A valid
-    template answers a plain 501 placeholder for now (part 3,
-    organize_music-dnl.14.7, builds and stores the preview).
+    InvalidTemplate, re-renders the form with 422 INVALID_INPUT. Otherwise
+    :func:`rename_preview_store.preview_response` plans the selection, saves
+    the units as a draft (the only write; ``library.db`` is untouched) and
+    renders ``preview.html`` (organize_music-dnl.14.7). The reader is opened
+    in the handler, not as a dependency: this async body runs in the event
+    loop thread, and a sqlite connection may only be used from the thread
+    that opened it.
     """
+    conn = _open(request)
     if conn is None:
         return _not_initialised(request)
-    form = await request.form()
-    snapshot_id = str(form.get("snapshot_id", "") or "")
-    template = str(form.get("template", "") or "")
-    overrides = _parse_overrides(form)
-    problem = _snapshot_problem(snapshot_id)
-    if problem is not None:
-        return _form_page(
-            request, snapshot_id, template, {"code": "INVALID_INPUT", "message": problem}, 422
-        )
     try:
-        validate_template(template)
-    except InvalidTemplate as exc:
-        return _form_page(
-            request, snapshot_id, template, {"code": "INVALID_INPUT", "message": str(exc)}, 422
-        )
-    return Response(
-        f"preview not implemented in this part ({len(overrides)} override(s) parsed; "
-        "part 3 builds the preview)",
-        media_type="text/plain",
-        status_code=501,
-    )
+        form = await request.form()
+        snapshot_id = str(form.get("snapshot_id", "") or "")
+        template = str(form.get("template", "") or "")
+        overrides = _parse_overrides(form)
+        problem = _snapshot_problem(snapshot_id)
+        if problem is not None:
+            return _form_page(
+                request, snapshot_id, template, {"code": "INVALID_INPUT", "message": problem}, 422
+            )
+        try:
+            validate_template(template)
+        except InvalidTemplate as exc:
+            return _form_page(
+                request, snapshot_id, template, {"code": "INVALID_INPUT", "message": str(exc)}, 422
+            )
+        dconn = drafts_db.open_drafts(request.app.state.state_dir / drafts_db.NAME)
+        try:
+            return rename_preview_store.preview_response(
+                request,
+                conn,
+                dconn,
+                snapshot_id=snapshot_id,
+                template=template,
+                overrides=overrides,
+            )
+        finally:
+            dconn.close()
+    finally:
+        conn.close()

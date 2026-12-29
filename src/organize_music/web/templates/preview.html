@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Rename preview{% endblock %}
+{% block content %}
+<section class="rename">
+  <h2>Rename by pattern</h2>
+  <p class="template">Pattern: <code>{{ template }}</code></p>
+  <p class="counts">
+    {% for status, n in preview.counts.items() if n %}<span class="count count-{{ status }}">{{ status }}: {{ n }}</span>{% if not loop.last %} &middot; {% endif %}{% endfor %}
+  </p>
+  <form method="post" action="/batches/rename/preview">
+    <input type="hidden" name="snapshot_id" value="{{ snapshot_id }}" />
+    <input type="hidden" name="template" value="{{ template }}" />
+    <table class="units">
+      {% for unit in preview.units %}
+      <tr class="row row-{{ unit.status }}">
+        <td class="current">{{ unit.current }}</td>
+        <td class="arrow">&rarr;</td>
+        <td class="proposed">{{ unit.proposed or "(none)" }}</td>
+        <td><span class="badge badge-{{ unit.status }}">{{ unit.status }}</span></td>
+        <td class="message">{{ unit.message }}</td>
+        <td><input type="text" name="override_{{ unit.file_id }}" value="{{ overrides.get(unit.file_id) or '' }}" placeholder="override path" /></td>
+      </tr>
+      {% endfor %}
+    </table>
+    <button type="submit">Re-preview</button>
+  </form>
+  <form method="post" action="/batches/{{ draft_id }}/confirm">
+    <button type="submit">Confirm</button>
+  </form>
+</section>
+{% endblock %}
