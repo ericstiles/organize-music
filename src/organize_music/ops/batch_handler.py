@@ -192,5 +192,6 @@ def _job_result(conn: sqlite3.Connection, batch_id: int, result: BatchResult) ->
         "skipped": result.skipped,
         "partial": list(result.partial),
         "stopped_by": result.stopped_by,
+        "messages": list(result.messages),
     }
     return JobResult(state="cancelled" if state == "cancelled" else "succeeded", result=data)

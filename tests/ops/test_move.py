@@ -252,9 +252,11 @@ def test_cleanup_error_is_logged(tmp_path: Path, caplog: pytest.LogCaptureFixtur
 
     PLAN §6.2 specifies the committed step's cleanup as "best effort, logged":
     the walk stops at the failing folder and the op still ends committed.
+    The walk lives in ``ops/dirs.py`` (organize_music-dnl.12), so the log
+    record comes from that module.
     """
     env = build_env(tmp_path, "a/one.mp3", "b/one.mp3", b"cleanup-error-bytes")
-    with caplog.at_level(logging.WARNING, logger="organize_music.ops.move"):
+    with caplog.at_level(logging.WARNING, logger="organize_music.ops.dirs"):
         out = run_move(get_op(env), env.ctx(_RmdirFailFs()))
     assert out.state == "committed"  # a cleanup error never fails the op
     # The folder that failed to remove is left on disk...
@@ -270,15 +272,16 @@ def test_cleanup_of_a_nonempty_folder_is_not_logged(
     """The normal ENOTEMPTY ``False`` return stops the walk silently.
 
     ``rmdir_if_empty`` returns ``False`` (no exception) for a non-empty
-    folder; that is not an error, so nothing may be logged.
+    folder; that is not an error, so nothing may be logged (the invariant
+    lives in ``ops/dirs.py`` since organize_music-dnl.12).
     """
     env = build_env(tmp_path, "a/one.mp3", "b/one.mp3", b"nonempty-bytes")
     (env.root / "a/two.mp3").write_bytes(b"stays-behind")
-    with caplog.at_level(logging.WARNING, logger="organize_music.ops.move"):
+    with caplog.at_level(logging.WARNING, logger="organize_music.ops.dirs"):
         out = run_move(get_op(env), env.ctx(RealFs()))
     assert out.state == "committed"
     assert (env.root / "a/two.mp3").is_file()  # the walk stopped at 'a'
-    assert [r for r in caplog.records if r.name == "organize_music.ops.move"] == []
+    assert [r for r in caplog.records if r.name == "organize_music.ops.dirs"] == []
 
 
 # --------------------------------------------------------------------------- #

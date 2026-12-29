@@ -25,6 +25,7 @@ from organize_music.fsops.primitives import DestinationExists, UnsupportedPlatfo
 from organize_music.jobs.worker import JobContext
 from organize_music.ops.batch_art import classify_units
 from organize_music.ops.context import OpContext
+from organize_music.ops.dirs import kept_info_dir, kept_message
 from organize_music.ops.move import run_move
 from organize_music.ops.oplog_repo import Operation
 from organize_music.ops.states import TERMINAL
@@ -51,7 +52,10 @@ class BatchResult:
     ``partial`` with a retry action); partial units count in the ``failed``
     counter of the batch row as well. ``stopped_by`` is the code that
     stopped the batch (a STOPS_BATCH code or ``PERMISSION``); ``None`` when
-    the batch ran to the end or was cancelled.
+    the batch ran to the end or was cancelled. ``messages`` lists the
+    folders cleanup could not remove because they hold only info files
+    (`.nfo`, `.txt`, `.m3u`; PLAN §6.6) -- one per folder, in the order
+    first kept -- empty when none.
     """
 
     succeeded: int
@@ -59,6 +63,7 @@ class BatchResult:
     skipped: int
     partial: tuple[int, ...]
     stopped_by: str | None
+    messages: tuple[str, ...] = ()
 
 
 def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
@@ -82,6 +87,7 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
     stopped_by: str | None = None
     cancelled = False
     permission_streak = 0
+    kept_folders: dict[str, str] = {}  # rel dir -> result message (deduped)
     gate = classify_units(opctx.conn, units)
     committed_units: set[int] = set()
     for index, (unit_seq, ops) in enumerate(units, start=1):
@@ -106,6 +112,7 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
             if state == "committed":
                 committed += 1
                 permission_streak = 0
+                _collect_kept(opctx, op, kept_folders)
                 continue
             failed_steps += 1
             unit_stop = _stop_decision(code, permission_streak)
@@ -137,9 +144,19 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
         state = "completed"
     else:
         state = "completed_with_errors"
-    result = BatchResult(succeeded, failed, skipped, tuple(partial), stopped_by)
+    result = BatchResult(
+        succeeded, failed, skipped, tuple(partial), stopped_by, tuple(kept_folders.values())
+    )
     _settle(opctx, batch_id, state, total, result)
     return result
+
+
+def _collect_kept(opctx: OpContext, op: Operation, kept: dict[str, str]) -> None:
+    """Add a committed move's kept source folder to ``kept`` (deduped; PLAN §6.6)."""
+    src_dir = op.expect_path.rsplit("/", 1)[0] if "/" in op.expect_path else ""
+    kept_rel = kept_info_dir(opctx.root, src_dir)
+    if kept_rel is not None:
+        kept.setdefault(kept_rel, kept_message(kept_rel))
 
 
 def _planned_units(opctx: OpContext, batch_id: int) -> list[tuple[int, list[Operation]]]:
