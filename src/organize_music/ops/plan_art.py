@@ -218,6 +218,18 @@ def plan_art(
     slots: list[PlannedUnit | _Pending] = []
     for row in art_rows:
         slots.append(_classify(row, flows, identical, vacated))
-    claims = [Claim(p.file_id, p.dest, None, False) for p in slots if isinstance(p, _Pending)]
+    # A purged unit goes to the purge folder (its suffix result is discarded
+    # in ``_finalize``), so it never enters the C5 claim set: it must not win
+    # the keeper slot on a vacated destination and force a sibling to -copy-N.
+    claims = [
+        Claim(p.file_id, p.dest, None, False)
+        for p in slots
+        if isinstance(p, _Pending) and not p.purged
+    ]
     finals = assign_suffixes(claims, taken_keys - vacated) if claims else {}
-    return [_finalize(p, finals[p.file_id]) if isinstance(p, _Pending) else p for p in slots]
+    return [
+        _finalize(p, finals[p.file_id] if not p.purged else p.dest)
+        if isinstance(p, _Pending)
+        else p
+        for p in slots
+    ]
