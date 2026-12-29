@@ -44,8 +44,7 @@ _COMMIT_EVERY = 200
 # it, e.g. a 'changed' row) — plus, for audio rows only, rows whose
 # fingerprint stamp is missing or stale (art never carries one).
 _SELECT_STALE = (
-    "SELECT file_id, path, ext, kind, size, mtime_ns, row_version, audio_hash,"
-    " fingerprint"
+    "SELECT file_id, path, ext, kind, size, mtime_ns, row_version, audio_hash"
     " FROM files WHERE status IN ('present', 'changed') AND kind IN ('audio', 'art')"
     " AND (audio_hash IS NULL OR hash_size IS NULL OR hash_mtime_ns IS NULL"
     "      OR hash_size <> size OR hash_mtime_ns <> mtime_ns"
