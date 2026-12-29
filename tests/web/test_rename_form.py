@@ -11,8 +11,9 @@ PLAN §9.3 screen 3): the pattern form and template validation.
   ``naming_vocab.validate_template`` and, when it raises InvalidTemplate,
   re-renders the form with 422 INVALID_INPUT carrying the message.
 * A missing or unreadable ``snapshot_id`` is refused with 422.
-* A valid template answers a plain 501 placeholder for now; part 3
-  (organize_music-dnl.14.7) replaces it with the real preview.
+* A valid template with a snapshot that stores no rows is refused with 422
+  (part 3, organize_music-dnl.14.7, renders the real preview for a stored
+  snapshot; see tests/web/test_rename_preview.py).
 * The page needs a logged-in session, like the other pages.
 """
 
@@ -197,18 +198,23 @@ def test_post_unreadable_snapshot_id_is_422(tmp_path: Path) -> None:
     assert "INVALID_INPUT" in resp.text
 
 
-def test_post_valid_template_is_the_501_placeholder(tmp_path: Path) -> None:
+def test_post_valid_template_with_an_empty_snapshot_is_422(tmp_path: Path) -> None:
+    # Part 3 (organize_music-dnl.14.7) resolves the snapshot: a stored
+    # snapshot id with no rows is refused with 422, not a 501 placeholder.
     env = Env(tmp_path)
     resp = env.post_preview({"snapshot_id": "1", "template": DEFAULT_TEMPLATE})
-    # This part stops at a plain 501 placeholder; part 3 (organize_music-dnl.14.7)
-    # replaces it with the real preview.
-    assert resp.status_code == 501
-    assert "not implemented" in resp.text
+    assert resp.status_code == 422
+    assert "INVALID_INPUT" in resp.text
+    # The form is re-rendered (the user can fix the snapshot in place).
+    assert 'name="template"' in resp.text
 
 
-def test_post_valid_template_with_overrides_is_still_the_501_placeholder(tmp_path: Path) -> None:
+def test_post_valid_template_with_overrides_and_an_empty_snapshot_is_422(
+    tmp_path: Path,
+) -> None:
     # Overrides arrive as repeated override_<file_id> fields; parsing them
-    # must not break the placeholder (part 3 applies them).
+    # must not break the 422 for a snapshot with no rows (part 3 applies the
+    # overrides to a stored snapshot).
     env = Env(tmp_path)
     resp = env.post_preview(
         {
@@ -217,7 +223,8 @@ def test_post_valid_template_with_overrides_is_still_the_501_placeholder(tmp_pat
             f"override_{env.file_id}": "01-Artist Album/01-Track.mp3",
         }
     )
-    assert resp.status_code == 501
+    assert resp.status_code == 422
+    assert "INVALID_INPUT" in resp.text
 
 
 def test_post_with_a_corrupt_database_is_503_not_initialised(
