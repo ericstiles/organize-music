@@ -415,6 +415,69 @@ def test_purged_art_not_suffixed_even_when_key_taken() -> None:
     assert unit.steps[0].params["dst"] == "Old/Album/cover.jpg"  # mirrored, no -copy-N
 
 
+def test_purged_unit_does_not_steal_keeper_slot() -> None:
+    """A purged unit (byte-identical art at the destination) never enters the
+    C5 claim set: it goes to the purge folder, so it must not win the keeper
+    slot (lowest file_id) on a destination whose plain key the batch vacates,
+    forcing a sibling with different bytes to -copy-1 although the plain
+    name is free (the dnl.8 review's P2 probe)."""
+    units = [
+        _unit(1, "ok", "A/Album1/1.mp3", "Shared/1.mp3"),  # empties A/Album1
+        _unit(2, "ok", "B/Album2/2.mp3", "Shared/2.mp3"),  # empties B/Album2
+        _unit(8, "ok", "Shared/8.mp3", "Z/8.mp3"),  # empties Shared, vacating its art
+    ]
+    counts = {"A/Album1": 1, "B/Album2": 1, "Shared": 1}
+    taken = _keys(
+        "A/Album1/1.mp3",
+        "B/Album2/2.mp3",
+        "Shared/8.mp3",
+        "A/Album1/cover.jpg",
+        "B/Album2/cover.jpg",
+        "Shared/cover.jpg",
+    )
+    identical = _identical({(3, "Shared/cover.jpg")})  # art 3 matches file 7's art
+    rows = [
+        _art(3, "A/Album1/cover.jpg"),
+        _art(5, "B/Album2/cover.jpg"),
+        _art(7, "Shared/cover.jpg"),
+    ]
+
+    result = plan_art(units, counts, rows, taken, identical)
+
+    assert [u.file_id for u in result] == [3, 5, 7]  # input order
+    by_id = {u.file_id: u for u in result}
+    # The purged unit's step is unchanged: the original goes to the purge
+    # mirror at its original relative path.
+    purged = by_id[3]
+    assert purged.status == "ok"
+    assert purged.current == "A/Album1/cover.jpg"
+    assert purged.proposed == "A/Album1/cover.jpg"
+    assert len(purged.steps) == 1
+    assert purged.steps[0].kind == MOVE
+    assert purged.steps[0].params == {
+        "src": "A/Album1/cover.jpg",
+        "dst": "A/Album1/cover.jpg",
+        "via": None,
+        "created_dirs": [],
+        "dst_root": "purge",
+    }
+    assert "purge" in purged.message
+    # The sibling claims the same vacated destination with different bytes:
+    # the plain name is free (file 7's art moves out), so it keeps it.
+    sibling = by_id[5]
+    assert sibling.status == "ok"
+    assert sibling.current == "B/Album2/cover.jpg"
+    assert sibling.proposed == "Shared/cover.jpg"
+    assert len(sibling.steps) == 1
+    assert sibling.steps[0].params["dst"] == "Shared/cover.jpg"
+    assert sibling.steps[0].params["dst_root"] == "library"
+    assert sibling.message == ""
+    # The vacating art follows its folder's audio to its own destination.
+    mover = by_id[7]
+    assert mover.status == "ok"
+    assert mover.proposed == "Z/cover.jpg"
+
+
 def test_copy_one_taken_uses_copy_two() -> None:
     """When the plain destination and -copy-1 are both taken, the suffix
     skips to -copy-2 (C5)."""
