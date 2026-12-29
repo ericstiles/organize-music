@@ -1,17 +1,22 @@
-"""The hash job: store the audio hash for stale or unhashed rows (plan C3).
+"""The hash job: store the audio hash (and the Chromaprint fingerprint) for
+stale or unhashed rows (plan C3; fingerprint step hpg).
 
-``hash_handler`` is the ``hash`` job handler (registered on the single job
-worker, P3-4). It gates on the library mount, selects the existing ``audio``
-and ``art`` rows (status ``'present'`` or ``'changed'``) whose ``audio_hash``
-is NULL or whose validity stamp ``(hash_size, hash_mtime_ns)`` differs from
-the row's ``(size, mtime_ns)`` (PLAN C3), re-stats each file and skips it
-when the disk differs from the row (the next scan catches it), hashes with
-:func:`organize_music.audiohash.hasher.audio_hash` (the audio payload for
-mp3/m4a, the whole file for art and unparseable audio), and writes
+``hash_handler`` is the ``hash`` job handler (P3-4). It gates on the library
+mount, selects the existing ``audio`` and ``art`` rows (status ``'present'``
+or ``'changed'``) whose audio-hash stamp ``(hash_size, hash_mtime_ns)`` no
+longer matches ``(size, mtime_ns)`` (PLAN C3) — and, for ``audio`` rows,
+whose fingerprint stamp ``(fingerprint_size, fingerprint_mtime_ns)`` is NULL
+or differs (hpg; the fingerprint rides on the ``hash`` kind). It re-stats
+each file and skips it when the disk differs from the row (the next scan
+catches it), hashes with
+:func:`organize_music.audiohash.hasher.audio_hash`, and writes
 ``audio_hash``, ``hash_kind``, ``hash_size`` and ``hash_mtime_ns`` under a
-compare-and-set on the ``row_version`` seen at selection — with one
-``rehashed`` event when the stored hash changed. It commits every 200 files,
-reports progress, yields to a queued batch and honours a cancel (PLAN §6.4).
+compare-and-set on the ``row_version`` seen at selection (a ``rehashed``
+event when the stored hash changed). For audio rows it then runs the
+fingerprint step (:func:`store_fingerprint`, hpg) under the same
+compare-and-set (skipped, columns left NULL, when fpcalc is absent or fails). It
+commits every 200 files, reports progress, yields to a queued batch and honours
+a cancel (PLAN §6.4).
 """
 
 from __future__ import annotations
@@ -27,26 +32,32 @@ from organize_music.errors import ErrorCode
 from organize_music.jobs import utcnow
 from organize_music.jobs.worker import JobContext, JobResult
 from organize_music.mount import unmounted_mount_point
+from organize_music.scan.fingerprint_step import store_fingerprint
 
 __all__ = ["hash_handler"]
 
 # PLAN §6.5: hashes commit every 200 files.
 _COMMIT_EVERY = 200
 
-# Rows the job processes (PLAN C3): existing audio and art rows whose hash is
-# missing, or whose validity stamp no longer matches the row's
-# (size, mtime_ns) (the scan refreshed it, e.g. a 'changed' row).
+# Rows the job processes (PLAN C3, hpg): audio and art rows whose audio-hash
+# stamp is missing or no longer matches (size, mtime_ns) (the scan refreshed
+# it, e.g. a 'changed' row) — plus, for audio rows only, rows whose
+# fingerprint stamp is missing or stale (art never carries one).
 _SELECT_STALE = (
-    "SELECT file_id, path, ext, size, mtime_ns, row_version, audio_hash"
+    "SELECT file_id, path, ext, kind, size, mtime_ns, row_version, audio_hash,"
+    " fingerprint"
     " FROM files WHERE status IN ('present', 'changed') AND kind IN ('audio', 'art')"
     " AND (audio_hash IS NULL OR hash_size IS NULL OR hash_mtime_ns IS NULL"
-    "      OR hash_size <> size OR hash_mtime_ns <> mtime_ns)"
+    "      OR hash_size <> size OR hash_mtime_ns <> mtime_ns"
+    "      OR (kind = 'audio' AND (fingerprint IS NULL OR fingerprint_size IS NULL"
+    "          OR fingerprint_mtime_ns IS NULL OR fingerprint_size <> size"
+    "          OR fingerprint_mtime_ns <> mtime_ns)))"
     " ORDER BY file_id"
 )
 
 
 def hash_handler(ctx: JobContext, config: Config) -> JobResult:
-    """The ``hash`` job handler (PLAN C3). See the module docstring."""
+    """The ``hash`` job handler (PLAN C3, fingerprint hpg). See the docstring."""
     # Gate: a declared mount point that is not mounted refuses the whole job
     # (PLAN §6.4 "Startup"); it never touches rows while the drive is out.
     if unmounted_mount_point(config.library_mount, config.library_mount_is_mount_point):
@@ -74,6 +85,10 @@ def hash_handler(ctx: JobContext, config: Config) -> JobResult:
                 hashed += 1
                 if row["audio_hash"] is not None and row["audio_hash"] != digest:
                     _insert_rehashed(ctx.conn, row, digest, now)
+                # Fingerprint step (hpg): audio rows only; a missed
+                # compare-and-set writes neither. Absence never fails the job.
+                if row["kind"] == "audio":
+                    store_fingerprint(ctx.conn, row, root / row["path"], config.fpcalc_path, now)
         else:
             # Vanished or changed since the scan: skip (PLAN C3); the next
             # scan refreshes the row and the stale stamp selects it again.

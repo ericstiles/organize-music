@@ -35,6 +35,9 @@ DEFAULTS: dict[str, object] = {
     # Extra Host-header names the web UI accepts (besides bind_host, localhost
     # and 127.0.0.1), e.g. the Pi's LAN hostname or a reverse-proxy name.
     "extra_hosts": [],
+    # Executable used by the hash job's fingerprint step (hpg): "fpcalc" on
+    # PATH by default; override for a non-PATH install location.
+    "fpcalc_path": "fpcalc",
 }
 _PATH_KEYS = ("library", "index", "reports", "quarantine")
 # Everything below must live outside the library root, so rsync --delete and a
@@ -65,6 +68,8 @@ class Config:
     mutations_enabled: bool
     # Extra Host-header names accepted by the web UI (PLAN §9.4 Host allowlist).
     extra_hosts: tuple[str, ...] = ()
+    # Executable for the hash job's fingerprint step (hpg); "fpcalc" on PATH.
+    fpcalc_path: str = "fpcalc"
 
 
 def _default_path() -> Path:
@@ -170,6 +175,7 @@ def load_config(path: Path | None, overrides: Mapping[str, object] | None = None
         bind_port=bind_port,
         mutations_enabled=_coerce_bool("mutations_enabled", values["mutations_enabled"]),
         extra_hosts=_as_str_list("extra_hosts", values["extra_hosts"]),
+        fpcalc_path=_as_str("fpcalc_path", values["fpcalc_path"]),
     )
     _validate_layout(config)
     return config

@@ -1,17 +1,24 @@
-"""Tests for the hash job handler (plan C3, issue organize_music-8su.7).
+"""Tests for the hash job handler (plan C3, issue organize_music-8su.7;
+fingerprint step, issue organize_music-hpg.5).
 
 ``hash_handler`` is the ``hash`` job handler: it gates on the library mount
 (LIBRARY_NOT_MOUNTED), selects the existing ``audio`` and ``art`` rows whose
 hash is missing or whose validity stamp ``(hash_size, hash_mtime_ns)`` no
-longer matches ``(size, mtime_ns)``, re-stats each file and skips it when the
-disk differs from the row (the next scan catches it), hashes with
+longer matches ``(size, mtime_ns)`` — and, for ``audio`` rows, whose
+fingerprint stamp ``(fingerprint_size, fingerprint_mtime_ns)`` is missing or
+stale — re-stats each file and skips it when the disk differs from the row
+(the next scan catches it), hashes with
 :func:`organize_music.audiohash.hasher.audio_hash` (audio payload for mp3/m4a,
-whole file for art and unparseable audio), and writes the four hash columns
-under a compare-and-set on ``row_version`` (a ``rehashed`` event when the
-stored hash changed). It commits every 200 files, reports progress, yields to
-a queued batch and honours a cancel request (PLAN §6.4). The tests drive it
-through the single job worker (and, for the pause case, a hand-built
-:class:`JobContext`), preceded by a scan where a row must exist first.
+whole file for art and unparseable audio), writes the four hash columns under
+a compare-and-set on ``row_version`` (a ``rehashed`` event when the stored
+hash changed), and, for audio rows, stores the Chromaprint fingerprint with
+its stamp under the same compare-and-set (skipped, column left NULL, when
+fpcalc is absent — the job never fails for that). It commits every 200 files,
+reports progress, yields to a queued batch and honours a cancel request
+(PLAN §6.4). The tests drive it through the single job worker (and, for the
+pause case, a hand-built :class:`JobContext`), preceded by a scan where a row
+must exist first. ``fpcalc`` is faked on ``PATH`` (or pointed at a
+nonexistent binary) so the tests are independent of the host's install state.
 """
 
 import json
@@ -30,6 +37,33 @@ from organize_music.scan.scan_job import scan_handler
 
 NOW = "2026-01-01T00:00:00Z"
 
+# The fingerprint value the fake fpcalc prints (the same value the
+# fingerprinter's own tests use).
+FAKE_FINGERPRINT = "AAECAwQFBgcICQoL"
+
+# A name that cannot exist on any host's PATH: passed as ``fpcalc_path`` when
+# fpcalc must be deterministically absent (fingerprint() degrades to
+# (None, None) via shutil.which finding nothing), regardless of what the host
+# happens to have installed.
+FPCALC_ABSENT = "organize-music-test-fpcalc-absent"
+
+
+def _fake_fpcalc(bin_dir: Path, monkeypatch) -> None:
+    """Put an executable fake ``fpcalc`` on PATH (a fixed fingerprint).
+
+    ``bin_dir`` must be an executable location (the session-scoped
+    ``exec_base`` fixture is noexec-tolerant). The fake ignores its
+    arguments and prints a fixed real-shape ``--json`` payload.
+    """
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {"meta": {"file": {"name": "x", "length": 150.25}}, "fingerprint": FAKE_FINGERPRINT}
+    )
+    script = bin_dir / "fpcalc"
+    script.write_text(f"#!/bin/sh\nprintf '%s' '{payload}'\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+
 
 def open_conn(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
@@ -44,7 +78,12 @@ def setup_db(db_path: Path, tmp_path: Path) -> None:
     conn.close()
 
 
-def make_config(tmp_path: Path, library: Path, mount_is_point: bool = False) -> Config:
+def make_config(
+    tmp_path: Path,
+    library: Path,
+    mount_is_point: bool = False,
+    fpcalc_path: str = FPCALC_ABSENT,
+) -> Config:
     return Config(
         library=library,
         index=tmp_path / "index.db",
@@ -60,6 +99,7 @@ def make_config(tmp_path: Path, library: Path, mount_is_point: bool = False) -> 
         bind_host="127.0.0.1",
         bind_port=8765,
         mutations_enabled=True,
+        fpcalc_path=fpcalc_path,
     )
 
 
@@ -146,13 +186,22 @@ def test_hash_job_hashes_all_unhashed_rows(tmp_path: Path, library: Path) -> Non
     assert cover["audio_hash"] == audio_hash(library / "cover.jpg", "jpg")[0]
 
 
-def test_second_hash_run_hashes_nothing(tmp_path: Path, library: Path) -> None:
+def test_second_hash_run_hashes_nothing(
+    tmp_path: Path, library: Path, exec_base: Path, monkeypatch
+) -> None:
+    """With fpcalc available, both stamps are current after run one: the second
+    run selects nothing (art rows never carry a fingerprint and stay out of the
+    staleness selection)."""
     db_path = tmp_path / "library.db"
     setup_db(db_path, tmp_path)
-    config = make_config(tmp_path, library)
+    _fake_fpcalc(exec_base / "bin-fixedpoint", monkeypatch)
+    config = make_config(tmp_path, library, fpcalc_path="fpcalc")
     scan_once(db_path, config)
     hash_once(db_path, config)
     before = read_files(db_path)
+    # The audio rows are fingerprinted; the art row never is.
+    cover = row_by_path(before, "cover.jpg")
+    assert cover is not None and cover["fingerprint"] is None
 
     hash_id = hash_once(db_path, config)
 
@@ -166,6 +215,9 @@ def test_second_hash_run_hashes_nothing(tmp_path: Path, library: Path) -> None:
         assert a["hash_kind"] == b["hash_kind"]
         assert a["hash_size"] == b["hash_size"]
         assert a["hash_mtime_ns"] == b["hash_mtime_ns"]
+        assert a["fingerprint"] == b["fingerprint"]
+        assert a["fingerprint_size"] == b["fingerprint_size"]
+        assert a["fingerprint_mtime_ns"] == b["fingerprint_mtime_ns"]
         assert a["row_version"] == b["row_version"]  # the hash write bumps nothing
 
 
@@ -338,3 +390,111 @@ def test_unmounted_refuses_with_library_not_mounted(tmp_path: Path, monkeypatch)
     assert job["state"] == "failed"
     assert job["error_code"] == "LIBRARY_NOT_MOUNTED"
     assert unhashed == 3  # zero rows changed
+
+
+def test_hash_job_stores_fingerprint_when_fpcalc_present(
+    tmp_path: Path, exec_base: Path, monkeypatch
+) -> None:
+    root = tmp_path / "Music"
+    build_lib(root)
+    db_path = tmp_path / "library.db"
+    setup_db(db_path, tmp_path)
+    _fake_fpcalc(exec_base / "bin-stores", monkeypatch)
+    config = make_config(tmp_path, root, fpcalc_path="fpcalc")
+    scan_once(db_path, config)
+
+    hash_id = hash_once(db_path, config)
+
+    state, result = job_result(db_path, hash_id)
+    assert state == "succeeded"
+    assert result == {"hashed": 3, "skipped": 0}
+    rows = read_files(db_path)
+    assert len(rows) == 3
+    for row in rows:
+        assert row["audio_hash"] is not None  # the hash still happens
+        assert row["fingerprint"] == FAKE_FINGERPRINT
+        assert row["fingerprint_size"] == row["size"]  # the matching stamp
+        assert row["fingerprint_mtime_ns"] == row["mtime_ns"]
+
+
+def test_hash_job_still_hashes_when_fpcalc_absent(tmp_path: Path) -> None:
+    root = tmp_path / "Music"
+    build_lib(root)
+    db_path = tmp_path / "library.db"
+    setup_db(db_path, tmp_path)
+    config = make_config(tmp_path, root)  # fpcalc_path: nonexistent binary
+    scan_once(db_path, config)
+
+    hash_id = hash_once(db_path, config)
+
+    state, result = job_result(db_path, hash_id)
+    assert state == "succeeded"  # absence is not a failure
+    assert result == {"hashed": 3, "skipped": 0}
+    for row in read_files(db_path):
+        assert row["audio_hash"] is not None
+        assert row["fingerprint"] is None  # skipped, left NULL
+        assert row["fingerprint_size"] is None
+        assert row["fingerprint_mtime_ns"] is None
+
+
+def test_second_run_reprocesses_audio_rows_when_fpcalc_absent(
+    tmp_path: Path, library: Path
+) -> None:
+    """Without fpcalc the fingerprint stamps stay NULL, so audio rows remain
+    stale for the next run (the job retries them; idempotent writes).  Art
+    rows carry no fingerprint and are never re-selected."""
+    db_path = tmp_path / "library.db"
+    setup_db(db_path, tmp_path)
+    config = make_config(tmp_path, library)  # fpcalc absent
+    scan_once(db_path, config)
+    hash_once(db_path, config)
+    before = read_files(db_path)
+
+    hash_id = hash_once(db_path, config)
+
+    state, result = job_result(db_path, hash_id)
+    assert state == "succeeded"
+    assert result == {"hashed": 4, "skipped": 0}  # the four audio rows, not the art row
+    after = read_files(db_path)
+    for a, b in zip(before, after, strict=True):
+        assert a["audio_hash"] == b["audio_hash"]  # idempotent
+        assert a["row_version"] == b["row_version"]
+        if a["kind"] == "art":
+            assert b["fingerprint"] is None
+
+
+def test_stale_selection_includes_fingerprint_only_rows(
+    tmp_path: Path, exec_base: Path, monkeypatch
+) -> None:
+    root = tmp_path / "Music"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / "one.mp3").write_bytes(b"1" * 100)
+    db_path = tmp_path / "library.db"
+    setup_db(db_path, tmp_path)
+    _fake_fpcalc(exec_base / "bin-fp-only", monkeypatch)
+    config = make_config(tmp_path, root, fpcalc_path="fpcalc")
+    scan_once(db_path, config)
+    hash_once(db_path, config)  # both stamps now current
+
+    # Make the fingerprint stamp stale while the hash stamp stays current.
+    conn = open_conn(db_path)
+    conn.execute("UPDATE files SET fingerprint_mtime_ns = fingerprint_mtime_ns - 1")
+    conn.commit()
+    conn.close()
+
+    hash_id = hash_once(db_path, config)
+
+    state, result = job_result(db_path, hash_id)
+    assert state == "succeeded"
+    assert result == {"hashed": 1, "skipped": 0}  # selected despite the current hash
+    conn = open_conn(db_path)
+    row = conn.execute("SELECT * FROM files").fetchone()
+    conn.close()
+    assert row["fingerprint"] == FAKE_FINGERPRINT
+    assert row["fingerprint_mtime_ns"] == row["mtime_ns"]  # the stamp was restored
+
+    hash_id = hash_once(db_path, config)
+
+    state, result = job_result(db_path, hash_id)
+    assert state == "succeeded"
+    assert result == {"hashed": 0, "skipped": 0}  # fixed point restored

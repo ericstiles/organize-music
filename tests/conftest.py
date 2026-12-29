@@ -1,12 +1,48 @@
 """Shared fixtures: a tiny on-disk library built from silent audio files."""
 
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import mutagen
 import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(scope="session")
+def exec_base(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A base dir whose files can be executed (noexec-tolerant).
+
+    Pytest's tmp base is ``/tmp`` on most systems, but sandboxes sometimes
+    mount it ``noexec`` (files there cannot be executed and even
+    ``shutil.which`` reports them as absent).  The fixture probes the tmp
+    base and, when it cannot execute files, falls back to a uniquely named
+    directory at the filesystem root (outside the repo, removed at session
+    end).
+    """
+    candidates: list[Path] = [
+        tmp_path_factory.getbasetemp(),
+        Path("/") / f".organize-music-fpcalc-fakes-{os.getpid()}",
+    ]
+    for index, base in enumerate(candidates):
+        base.mkdir(parents=True, exist_ok=True)
+        probe = base / "exec-probe.sh"
+        probe.write_text("#!/bin/sh\nexit 0\n")
+        probe.chmod(0o755)
+        try:
+            subprocess.run([str(probe)], capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            probe.unlink(missing_ok=True)
+            continue
+        probe.unlink(missing_ok=True)
+        yield base
+        # The fallback lives outside pytest's tmp tree: remove it itself.
+        if index:
+            shutil.rmtree(base, ignore_errors=True)
+        return
+    pytest.fail("no executable temp base found (noexec mount?)")
 
 
 @pytest.fixture(autouse=True)
