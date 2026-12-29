@@ -226,6 +226,28 @@ def test_state_dir_default_expands_user(tmp_path: Path, monkeypatch: pytest.Monk
     assert config.state_dir == Path("/home/pi/.local/share/organize_music")
 
 
+def test_fpcalc_path_defaults_to_fpcalc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty"))
+    monkeypatch.delenv("MUSIC_LIB", raising=False)
+    monkeypatch.delenv("MUSIC_QUARANTINE", raising=False)
+
+    config = load_config(None)
+
+    assert DEFAULTS["fpcalc_path"] == "fpcalc"
+    assert config.fpcalc_path == "fpcalc"
+
+
+def test_fpcalc_path_file_override(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, "fpcalc_path: /opt/chromaprint/fpcalc\n"))
+
+    assert config.fpcalc_path == "/opt/chromaprint/fpcalc"
+
+
+def test_fpcalc_path_must_be_a_string(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="fpcalc_path"):
+        load_config(write(tmp_path, "fpcalc_path: 123\n"))
+
+
 def test_work_dir_inside_library_is_rejected(tmp_path: Path) -> None:
     path = write(tmp_path, "library: /music\nwork_dir: /music/here\n")
 
