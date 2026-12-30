@@ -11,7 +11,7 @@ draft row in ``state_dir/drafts.db`` and renders ``preview.html``.
   the status counts.
 * A collision plans ``renamed_copy`` for the lower-bitrate claim.
 * A per-row override changes that row's proposed name on resubmit.
-* The Confirm form posts to ``/batches/<draft_id>/confirm``.
+* The Confirm form posts to ``/batches/drafts/<draft_id>/confirm``.
 * The preview changes nothing on disk and nothing in ``library.db``: the only
   write is the one ``drafts`` row (each unit carries its captured
   ``expect_path``, ``size``, ``mtime`` and ``row_version``).
@@ -250,7 +250,9 @@ def test_confirm_form_points_at_the_draft_id(tmp_path: Path) -> None:
     resp = env.post_preview(_base_data(env))
     assert resp.status_code == 200
     draft_id = env.drafts()[0]["draft_id"]
-    assert f'action="/batches/{draft_id}/confirm"' in resp.text
+    # The drafts namespace: the plain /batches/{id}/confirm belongs to the
+    # single-file tracer (integer id; organize_music-dnl.14.2).
+    assert f'action="/batches/drafts/{draft_id}/confirm"' in resp.text
     assert "Confirm" in resp.text
 
 
