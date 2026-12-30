@@ -7,20 +7,23 @@ base64 ``fingerprint`` and the duration in seconds parsed from the
 JSON output (``meta.file.length`` in real fpcalc output).
 
 Degrades gracefully: a missing fpcalc binary, a non-zero exit, a
-timeout, or unparseable output all yield ``(None, None)`` so the
-caller (the fingerprint job) can skip the file rather than fail the
-run.  ``OSError`` propagates: an unreadable file is a real error,
-mirroring :func:`organize_music.audiohash.hasher.audio_hash`.
+timeout, unparseable output, or a fingerprint that is not valid
+base64 all yield ``(None, None)`` so the caller (the fingerprint
+job) can skip the file rather than fail the run.  ``OSError``
+propagates: an unreadable file is a real error, mirroring
+:func:`organize_music.audiohash.hasher.audio_hash`.
 """
 
 from __future__ import annotations
 
+import binascii
 import json
 import math
 import shutil
 import subprocess
 from pathlib import Path
 
+from organize_music.fingerprint.grouping import _decode_fingerprint
 from organize_music.metadata import AUDIO_EXTS
 
 __all__ = ["fingerprint"]
@@ -64,8 +67,9 @@ def fingerprint(
     (never raises for a missing tool).
 
     The binary runs as ``fpcalc --json <path>``; a non-zero exit, a
-    timeout, unparseable JSON, or a missing/empty ``fingerprint``
-    field yields ``(None, None)``.
+    timeout, unparseable JSON, a missing/empty ``fingerprint`` field,
+    or one that is not base64 as fpcalc emits it (URL-safe alphabet,
+    no padding) yields ``(None, None)``.
 
     Returns:
         The ``(fingerprint, duration)`` pair: the base64 Chromaprint
@@ -111,5 +115,12 @@ def fingerprint(
         return None, None
     raw = data.get("fingerprint")
     if not isinstance(raw, str) or not raw:
+        return None, None
+    # The stored value must be base64 as fpcalc emits it (strict
+    # decode), so one corrupt value cannot later abort the whole
+    # grouping over a valid row (hpg.7).
+    try:
+        _decode_fingerprint(raw)
+    except binascii.Error:
         return None, None
     return raw, _duration(data.get("meta"))

@@ -1,7 +1,8 @@
 """Tests for fingerprint grouping: similarity + duration gate + keeper rule.
 
-Fingerprints are constructed as known base64 bit-strings, so no real fpcalc
-or audio files are needed (hpg.7).
+Fingerprints are constructed as known base64 bit-strings in the shape real
+fpcalc emits (URL-safe alphabet, no ``=`` padding), so no real fpcalc or
+audio files are needed (hpg.7).
 """
 
 from __future__ import annotations
@@ -23,8 +24,12 @@ _FP_LEN = 64
 
 
 def _fp(value: int, length: int = _FP_LEN) -> str:
-    """Encode ``value`` as a base64 fingerprint of ``length`` bytes."""
-    return base64.b64encode(value.to_bytes(length, "big")).decode()
+    """Encode ``value`` as a fingerprint of ``length`` bytes, real fpcalc shape.
+
+    fpcalc (chromaprint) base64-encodes with the URL-safe alphabet and no
+    ``=`` padding; the fixtures model that so the strict decode is exercised.
+    """
+    return base64.urlsafe_b64encode(value.to_bytes(length, "big")).rstrip(b"=").decode()
 
 
 _ZERO = _fp(0)
@@ -69,6 +74,32 @@ def test_similarity_empty_both_is_one_and_one_empty_is_zero() -> None:
 def test_similarity_invalid_base64_raises() -> None:
     with pytest.raises(binascii.Error):
         similarity("!!!not-base64!!!", _ZERO)
+
+
+def test_similarity_decodes_real_fpcalc_shape() -> None:
+    # 61 bytes of 0xFB encode to 82 URL-safe chars (2 mod 4, no padding)
+    # built from '-', '_' and 'v' — the exact shape of a real fpcalc
+    # -json fingerprint field.
+    a = base64.urlsafe_b64encode(b"\xfb" * 61).rstrip(b"=").decode()
+    b = base64.urlsafe_b64encode(b"\x00" * 61).rstrip(b"=").decode()
+    assert "-" in a and "_" in a
+    assert a != b
+    assert similarity(a, a) == 1.0
+    assert similarity(a, b) < 0.9  # 5 of 8 bits per byte differ
+
+
+def test_similarity_length_1_mod_4_raises() -> None:
+    # All-valid characters, but 5 = 4k+1 is not a decodable base64 length
+    # (a real fpcalc value is never this shape); padding alone must not
+    # paper over it.
+    with pytest.raises(binascii.Error):
+        similarity("AAAAA", _ZERO)
+
+
+def test_similarity_invalid_padding_raises() -> None:
+    # Well-formed characters but misplaced padding is not base64 either.
+    with pytest.raises(binascii.Error):
+        similarity("QQ==QQ", _ZERO)
 
 
 def test_similarity_unequal_lengths_pad_at_the_head() -> None:
