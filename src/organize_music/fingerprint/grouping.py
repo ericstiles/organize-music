@@ -16,10 +16,14 @@ move) is a Phase 9 concern.
 from __future__ import annotations
 
 import base64
+import binascii
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 __all__ = ["LOSSLESS_EXTS", "FingerprintRow", "LikelyGroup", "similarity", "likely_groups"]
+
+# fpcalc (chromaprint) base64-encodes with the URL-safe alphabet, unpadded.
+_URLSAFE_TO_STD = str.maketrans("-_", "+/")
 
 # Grouping thresholds: tunable constants (a config knob is a follow-up).
 # Both bounds are *inclusive*: a similarity exactly at the threshold, and a
@@ -65,10 +69,24 @@ class LikelyGroup:
     similarity: float
 
 
+def _decode_fingerprint(value: str) -> bytes:
+    """Strictly decode a stored Chromaprint fingerprint.
+
+    fpcalc (chromaprint) base64-encodes with the URL-safe alphabet and
+    no ``=`` padding: translate, pad to a multiple of four, and decode
+    strictly (anything else, and a 4k+1 length, raises binascii.Error).
+    """
+    if len(value) % 4 == 1:
+        raise binascii.Error("Invalid base64-encoded string: length")
+    padded = value + "=" * (-len(value) % 4)
+    return base64.b64decode(padded.translate(_URLSAFE_TO_STD), validate=True)
+
+
 def similarity(a: str, b: str) -> float:
     """Normalized bit-level similarity of two base64 Chromaprint fingerprints.
 
-    Both values are base64-decoded (strict) and viewed as big-endian
+    Both values are base64-decoded (strict; fpcalc's URL-safe alphabet
+    with padding restored — _decode_fingerprint) and viewed as big-endian
     integers; the shorter is zero-padded at the head (start-of-file
     alignment — different fpcalc versions emit different lengths).  The result
     is ``1.0 - hamming_distance / (8 * max(len(a), len(b)))``, in ``[0, 1]``
@@ -78,8 +96,8 @@ def similarity(a: str, b: str) -> float:
     Raises:
         binascii.Error: when a value is not valid base64.
     """
-    a_bytes = base64.b64decode(a, validate=True)
-    b_bytes = base64.b64decode(b, validate=True)
+    a_bytes = _decode_fingerprint(a)
+    b_bytes = _decode_fingerprint(b)
     if not a_bytes and not b_bytes:
         return 1.0
     if not a_bytes or not b_bytes:

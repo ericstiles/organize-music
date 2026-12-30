@@ -16,6 +16,7 @@ end).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -209,6 +210,42 @@ def test_fingerprint_returns_none_on_empty_fingerprint(
     _fake_fpcalc(bin_dir, [f"printf '%s' '{payload}'"])
     _on_path(bin_dir, monkeypatch)
     assert fingerprint(track, "mp3") == (None, None)
+
+
+def test_fingerprint_invalid_base64_returns_none(
+    tmp_path: Path, exec_base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fingerprint field that is not valid base64 degrades to (None, None)."""
+    track = _track(tmp_path)
+    bin_dir = exec_base / "bin-badbase64"
+    _fake_fpcalc(bin_dir, [f"printf '%s' '{_payload('!!!not-base64!!!', FAKE_DURATION)}'"])
+    _on_path(bin_dir, monkeypatch)
+    assert fingerprint(track, "mp3") == (None, None)
+
+
+def test_fingerprint_rejects_length_1_mod_4(
+    tmp_path: Path, exec_base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All-valid characters but 4k+1 length is not base64: (None, None)."""
+    track = _track(tmp_path)
+    bin_dir = exec_base / "bin-lenmod4"
+    _fake_fpcalc(bin_dir, [f"printf '%s' '{_payload('AAAAA', FAKE_DURATION)}'"])
+    _on_path(bin_dir, monkeypatch)
+    assert fingerprint(track, "mp3") == (None, None)
+
+
+def test_fingerprint_keeps_real_shaped_urlsafe_fingerprint(
+    tmp_path: Path, exec_base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real fpcalc emits URL-safe base64 without padding: it is kept."""
+    track = _track(tmp_path)
+    # 61 bytes of 0xFB: 82 URL-safe chars (2 mod 4, no '=' padding) of
+    # '-', '_' and 'v' — the exact shape of a real fpcalc -json field.
+    real = base64.urlsafe_b64encode(b"\xfb" * 61).rstrip(b"=").decode()
+    bin_dir = exec_base / "bin-realshape"
+    _fake_fpcalc(bin_dir, [f"printf '%s' '{_payload(real, FAKE_DURATION)}'"])
+    _on_path(bin_dir, monkeypatch)
+    assert fingerprint(track, "mp3") == (real, FAKE_DURATION)
 
 
 def test_fingerprint_keeps_fingerprint_when_duration_absent(
