@@ -115,6 +115,19 @@ def test_similarity_unequal_lengths_pad_at_the_head() -> None:
     assert similarity(_BYTE0, _fp(0xFF << (8 * 30), 32)) == pytest.approx(1 - 16 / 512)
 
 
+def test_similarity_shorter_first_arg_pads_at_head() -> None:
+    # The mirror of test_similarity_unequal_lengths_pad_at_the_head with the
+    # argument order swapped: the FIRST argument is the shorter (32-byte)
+    # fingerprint, so similarity() head-pads the a side (the
+    # ``a_int <<= -shift`` branch) instead of the b side.
+    # Head-aligned: a flip in byte 0 of the 32-byte form lands on byte 0 of
+    # the 64-byte form after head-padding, so the two are still identical.
+    assert similarity(_fp(0xFF << (8 * 31), 32), _BYTE0) == 1.0
+    # A flip in byte 1 of the 32-byte form differs from byte 0 of the
+    # 64-byte form in 16 of 512 bits.
+    assert similarity(_fp(0xFF << (8 * 30), 32), _BYTE0) == pytest.approx(1 - 16 / 512)
+
+
 def test_similar_different_encoding_groups() -> None:
     rows = [
         _row(1, "album/track.mp3", _ZERO, 200.0, "mp3", 128, 1_000_000),
@@ -212,3 +225,31 @@ def test_grouping_is_deterministic() -> None:
     assert first == second
     assert [m.file_id for m in first[0].members] == [1, 2, 3]
     assert isinstance(first[0].members, tuple)
+
+
+def test_union_smaller_root_absorbs_larger() -> None:
+    # Triangle of 40-bit (5-byte) fingerprints: each of fp0 and fp1 differs
+    # from the all-zero fp2 by exactly 4 bits — similarity exactly at the
+    # inclusive 0.9 threshold — but fp0 and fp1 differ from each other by
+    # 8 bits (0.8 < threshold), so the three cluster only transitively
+    # through fp2.  Sorted by (duration, file_id) the order is (0, 1, 2):
+    # i=0 unions (0, 2) and the component keeps root 0; i=1 then unions
+    # (1, 2) with find(1) = 1 > find(2) = 0 — the branch where the smaller
+    # root absorbs the larger one.
+    fp0 = _fp(0x0F << 32, 5)  # 4 bits flipped
+    fp1 = _fp(0x0F << 24, 5)  # 4 different bits flipped
+    fp2 = _fp(0, 5)  # all zero
+    rows = [
+        _row(1, "a", fp0, 100.0, "mp3", 128, 1_000_000),
+        _row(2, "b", fp1, 101.0, "mp3", 256, 2_000_000),
+        _row(3, "c", fp2, 102.0, "flac", None, 9_000_000),
+    ]
+    groups = likely_groups(rows)
+    assert len(groups) == 1
+    (group,) = groups
+    # The transitive closure keeps all three in one group.
+    assert [m.file_id for m in group.members] == [1, 2, 3]
+    # Group similarity is the worst pairwise: the 0.8 between fp0 and fp1.
+    assert group.similarity == pytest.approx(0.8)
+    # Lossless flac beats the lossy encodings for the advisory keeper.
+    assert group.keeper == 3
