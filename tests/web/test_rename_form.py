@@ -52,9 +52,9 @@ def _open_conn(path: Path) -> sqlite3.Connection:
 class Env:
     """A real library root with one file, a migrated library.db, a web client.
 
-    Copied from tests/web/test_rename_one.py: the app is built with a
-    temp config, a password is saved, the client logs in and then takes
-    the per-session CSRF token from the first page render (P2-10).
+    The app is built with a temp config, a password is saved, the client
+    logs in and then takes the per-session CSRF token from the first page
+    render (P2-10).
     """
 
     def __init__(self, tmp_path: Path) -> None:
@@ -230,8 +230,8 @@ def test_post_valid_template_with_overrides_and_an_empty_snapshot_is_422(
 def test_post_with_a_corrupt_database_is_503_not_initialised(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A corrupt library.db answers 503 not-initialised (the same handling as
-    routes_rename_one), and the open failure is logged at warning."""
+    """A corrupt library.db answers 503 not-initialised, and the open
+    failure is logged at warning."""
     env = Env(tmp_path)
     env.db.write_bytes(b"not-a-sqlite-database" * 16)
     with caplog.at_level(logging.WARNING, logger="organize_music.web.routes_rename"):

@@ -250,8 +250,8 @@ def test_confirm_form_points_at_the_draft_id(tmp_path: Path) -> None:
     resp = env.post_preview(_base_data(env))
     assert resp.status_code == 200
     draft_id = env.drafts()[0]["draft_id"]
-    # The drafts namespace: the plain /batches/{id}/confirm belongs to the
-    # single-file tracer (integer id; organize_music-dnl.14.2).
+    # The drafts namespace: the plain /batches/{id}/confirm no longer exists
+    # (the single-file tracer's route went with organize_music-dnl.14.4).
     assert f'action="/batches/drafts/{draft_id}/confirm"' in resp.text
     assert "Confirm" in resp.text
 

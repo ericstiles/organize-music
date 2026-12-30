@@ -85,24 +85,24 @@ def test_open_drafts_creates_the_scratch_database(tmp_path: Path):
     assert {"selections", "drafts"} <= tables
 
 
-def test_open_drafts_coexists_with_the_tracer_tables(tmp_path: Path):
-    """The rename tracer's tables (web/drafts.py) and the new ones share the file."""
-    from organize_music.web import drafts as tracer
+def test_open_drafts_coexists_with_the_mirror_tables(tmp_path: Path):
+    """The mirror tables (web/drafts.py) and the new ones share the file."""
+    from organize_music.web import drafts as web_drafts
 
     state = tmp_path / "state"
-    tracer.open_drafts(state)
+    web_drafts.open_drafts(state)
     dconn = open_drafts(state / NAME)
     tables = {
         row[0] for row in dconn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
     assert {"batches", "operations", "selections", "drafts"} <= tables
-    # And the reverse order (tracer opened second) works the same way.
+    # And the reverse order (the mirror tables opened second) works the same way.
     state2 = tmp_path / "state2"
     open_drafts(state2 / NAME)
-    tracer.open_drafts(state2)
+    web_drafts.open_drafts(state2)
     tables = {
         row[0]
-        for row in tracer.open_drafts(state2).execute(
+        for row in web_drafts.open_drafts(state2).execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
         )
     }

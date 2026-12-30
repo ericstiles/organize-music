@@ -1,9 +1,10 @@
-# Linux container for the Phase 1 tracer (issue organize_music-b8p.38).
+# Linux container for the app (issue organize_music-b8p.38 built it for the
+# Phase 1 tracer; the tracer and its HTTP e2e script went with
+# organize_music-dnl.14.4).
 #
 # Installs the project into .venv exactly as AGENTS_LOCAL.md prescribes
-# (pip install -e '.[dev]') because scripts/tracer_e2e.sh hardcodes
-# .venv/bin/python and .venv/bin/organize-music, and adds curl, which
-# drives the HTTP rename in that script.  Runs as a non-root user.
+# (pip install -e '.[dev]') and adds curl for interactive use (checking
+# /healthz, browsing the pages).  Runs as a non-root user.
 # The container shares the host kernel: it exercises renameat2/fsync on
 # the host's filesystem (tmpfs by default inside), never exFAT -- the
 # exFAT comparison stays with organize_music-b8p.35 on the Pi.
@@ -31,6 +32,5 @@ COPY --chown=omuser:omuser . .
 RUN python -m venv .venv \
     && .venv/bin/pip install --no-cache-dir -e '.[dev]'
 
-# Default: print the five platform checks.  scripts/docker_tracer.sh
-# overrides this with the tracer steps.
+# Default: print the five platform checks.
 CMD [".venv/bin/python", "scripts/platform_checks.py"]

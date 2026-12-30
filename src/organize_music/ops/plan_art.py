@@ -5,10 +5,10 @@ the art rows into a list of :class:`PlannedUnit` — one per art row — that
 the route (P4-6) appends after the audio units in the draft batch, so art
 runs after its folder's audio. When it persists those units the route
 copies each step's ``params`` verbatim — a purge step carries the full five
-keys, ``dst_root`` included — rather than recomputing them the way the
-rename tracer does at ``web/drafts.py:151`` (that recomputation always
-yields ``dst_root='library'``, which would silently drop the purge intent;
-see the ``PlannedStep`` docstring in ``plan_types``). Pure: no disk
+keys, ``dst_root`` included — rather than recomputing them through
+:func:`ops.move.plan_move_params` (which always yields
+``dst_root='library'``, which would silently drop the purge intent; see
+the ``PlannedStep`` docstring in ``plan_types``). Pure: no disk
 access, no DB writes — the route supplies ``folder_audio_counts`` (every
 folder's total audio count, batch or not — audio outside the batch still
 counts), the taken collision keys (plan C5) and the ``identical`` callback

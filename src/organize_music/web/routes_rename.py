@@ -46,8 +46,7 @@ def _open(request: Request) -> sqlite3.Connection | None:
     Unusable is logged (plan §8): corrupt or unreadable at warning, a missing
     file — the expected fresh state — at info. The caller closes the
     connection: a sqlite connection may only be used from the thread that
-    opened it, so the sync route and the async preview each own theirs
-    (as routes_rename_one does).
+    opened it, so the sync route and the async preview each own theirs.
     """
     db_path = request.app.state.db_path
     conn: sqlite3.Connection | None = None

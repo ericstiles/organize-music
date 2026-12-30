@@ -10,7 +10,7 @@ process. They live in a separate file, ``state_dir/drafts.db``, never in
   :mod:`~organize_music.db.selections`);
 - ``drafts``: preview drafts for the batch flow (used by P4-6).
 
-The rename tracer's ``batches``/``operations`` tables (see
+The ``batches``/``operations`` mirror tables (see
 :mod:`~organize_music.web.drafts`) live in the same file and are created by
 that module's own ``open_drafts``; every table is an idempotent
 ``CREATE TABLE IF NOT EXISTS``, so either module may open the file first.

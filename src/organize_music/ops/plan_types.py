@@ -28,9 +28,8 @@ class PlannedStep:
     via, created_dirs, dst_root}`` (plan §6.2,
     :func:`ops.move.plan_move_params`), but no op id exists yet, so the
     preview omits ``created_dirs`` and ``dst_root`` — the route recomputes
-    the full params from the real op id when it persists the unit (as the
-    rename tracer does in ``web/drafts.py``). ``via`` is the intermediate
-    name of a case-only rename, else ``None``.
+    the full params from the real op id when it persists the unit.
+    ``via`` is the intermediate name of a case-only rename, else ``None``.
 
     The art planner's move steps instead carry the full five keys, and their
     ``dst_root`` is load-bearing — ``'library'`` or ``'purge'`` — and must
