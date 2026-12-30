@@ -12,7 +12,15 @@
     {% endif %}>
   <td>{{ job.job_id }}</td>
   <td>{{ job.kind }}</td>
-  <td class="job-state">{{ job.state }}{% if job.cancel_requested %} (cancel requested){% endif %}{% if job.error_code %} ({{ job.error_code }}){% endif %}</td>
+  <td class="job-state">
+    {{ job.state }}{% if job.cancel_requested %} (cancel requested){% endif %}{% if job.error_code %} ({{ job.error_code }}){% endif %}
+    {# A job the batch handler failed with PREVIEW_STALE (rows changed since
+       the preview; nothing was written, PLAN §6.4/§8): the plan message and
+       the re-preview link back to the rename form. #}
+    {% if job.state == "failed" and job.error_code == "PREVIEW_STALE" %}
+    <span class="stale-preview">Files changed since preview. <a href="/batches/rename">Re-preview?</a> Nothing was written.</span>
+    {% endif %}
+  </td>
   <td class="job-progress">
     {% if job.progress_total %}
     {# Clamp to 100 (Jinja's environment exposes no min()); progress_done
@@ -23,6 +31,11 @@
     <span class="progress-text">{{ job.progress_done }} / {{ job.progress_total }}</span>
     {% else %}
     <span class="progress-text">{{ job.progress_done }} done</span>
+    {% endif %}
+    {# A finished job whose result carries the batch counters (batch jobs,
+       PLAN §6.4): show them next to the progress. #}
+    {% if job.result is not none and job.result.get("succeeded") is not none %}
+    <span class="job-counts">{{ job.result.get("succeeded") }} succeeded, {{ job.result.get("failed") }} failed, {{ job.result.get("skipped") }} skipped</span>
     {% endif %}
   </td>
   <td>
