@@ -73,7 +73,7 @@ def batch_handler(ctx: JobContext, config: Config) -> JobResult:
                 f"{len(stale)} of {len(draft.ops)} planned ops changed since the preview",
             )
         # Consumed before the copy: a crash in between loses the draft but
-        # changes nothing (the rename tracer's confirm makes the same choice).
+        # changes nothing.
         _delete_draft(dconn, draft_id)
     finally:
         dconn.close()

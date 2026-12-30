@@ -39,9 +39,8 @@ def op_rows_for(unit: Mapping[str, object], unit_seq: int) -> list[OpRow]:
     A unit contributes one row per step only when its ``status`` is
     ``'ok'`` or ``'renamed_copy'`` (``'unchanged'``, ``'invalid'`` and
     ``'unsupported'`` plan no move); ``step_seq`` runs over the unit's
-    steps, ``unit_seq`` is the unit's position in the draft's units list —
-    the numbering :func:`organize_music.web.drafts.save_draft` uses for its
-    single unit. ``params_json`` is the step's ``params`` as the preview
+    steps, and ``unit_seq`` is the unit's position in the draft's units
+    list. ``params_json`` is the step's ``params`` as the preview
     stored it; the ``expect_*`` values are the unit's captured
     preconditions.
     """

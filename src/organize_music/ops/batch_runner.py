@@ -186,7 +186,7 @@ def _run_step(opctx: OpContext, op: Operation) -> tuple[str, str | None]:
     """Run one planned step to a terminal state; return ``(state, code)``.
 
     When ``run_move`` raises, the op is left durable and non-terminal for
-    startup recovery (the contract ``web/rename_confirm`` relies on) and the
+    startup recovery (the contract ``ops/recover.py`` relies on) and the
     raised error is mapped: ``OSError`` through :func:`from_oserror`,
     ``DestinationExists`` as ``COLLISION``, ``UnsupportedPlatform`` as
     ``UNSUPPORTED_PLATFORM``.

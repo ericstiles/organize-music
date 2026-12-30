@@ -8,6 +8,11 @@ or wrong token answers 403 ``INVALID_INPUT``. GET handlers never mutate, so they
 never need the token. ``/login`` and ``/logout`` (the auth session routes) are
 exempt: the token is issued into the session once the first page renders, and a
 logged-in session can be logged out by design.
+
+The mutation target is the rename-by-pattern preview
+(``POST /batches/rename/preview``): the tracer's single-file rename form,
+which earlier revisions of these tests drove, went with the tracer
+(organize_music-dnl.14.4).
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from organize_music.config import load_config
-from organize_music.db import migrate
+from organize_music.db import drafts_db, migrate, selections
 from organize_music.db.files_repo import FilesRepo
 from organize_music.models import FileRecord
 from organize_music.web.app import create_app
@@ -37,13 +42,22 @@ from organize_music.web.csrf import (
 
 NOW = "2026-01-01T00:00:00Z"
 PASSWORD = "csrf-password"
+# A valid template for the one untagged file: a literal prefix plus the
+# file's extension plans a move, so the preview page renders a confirm form.
+TEMPLATE = "Renamed/${ext}"
+# The preview route (the CSRF tests' mutation target).
+PREVIEW = "/batches/rename/preview"
 # base_url makes TestClient send ``Host: localhost`` (allowed by the Host
 # allowlist, organize_music-6tj.14 web/hosts.py) instead of httpx's testserver.
 BASE_URL = "http://localhost"
 
 
-def _client(tmp_path: Path) -> tuple[TestClient, int]:
-    """A logged-in client over a one-file library; returns (client, file_id)."""
+def _client(tmp_path: Path) -> tuple[TestClient, int, str]:
+    """A logged-in client over a one-file library with a snapshot of it.
+
+    Returns (client, file_id, snapshot_id): the preview route needs a
+    selection snapshot, created in the scratch database beside library.db.
+    """
     root = tmp_path / "library"
     state = tmp_path / "state"
     work = tmp_path / "work"
@@ -66,6 +80,9 @@ def _client(tmp_path: Path) -> tuple[TestClient, int]:
     )
     conn.commit()
     conn.close()
+    dconn = drafts_db.open_drafts(state / drafts_db.NAME)
+    snapshot = selections.create(dconn, NOW, ids=[file_id])
+    dconn.close()
     save_password(state, PASSWORD)
     overrides = {
         "library": root,
@@ -76,28 +93,28 @@ def _client(tmp_path: Path) -> tuple[TestClient, int]:
     }
     client = TestClient(create_app(load_config(None, overrides=overrides)), base_url=BASE_URL)
     client.post("/login", data={"password": PASSWORD})
-    return client, file_id
+    return client, file_id, snapshot
 
 
-def _token(client: TestClient, file_id: int) -> str:
+def _token(client: TestClient) -> str:
     """Read the token base.html renders (created by the page's context processor)."""
-    html = client.get(f"/files/{file_id}/rename").text
+    html = client.get("/batches/rename").text
     return re.search(r'name="csrf-token" content="([^"]+)"', html).group(1)
 
 
 def test_post_without_token_is_403(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
-    resp = client.post(f"/files/{file_id}/rename", data={"new_name": "two.mp3"})
+    client, _file_id, snapshot = _client(tmp_path)
+    resp = client.post(PREVIEW, data={"snapshot_id": snapshot, "template": TEMPLATE})
     assert resp.status_code == STATUS
     assert resp.json()["error"]["code"] == "INVALID_INPUT"
     assert resp.json()["error"]["message"] == MESSAGE
 
 
 def test_post_with_wrong_token_is_403(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
+    client, _file_id, snapshot = _client(tmp_path)
     resp = client.post(
-        f"/files/{file_id}/rename",
-        data={"new_name": "two.mp3"},
+        PREVIEW,
+        data={"snapshot_id": snapshot, "template": TEMPLATE},
         headers={"X-CSRF-Token": "forged-token-value"},
     )
     assert resp.status_code == STATUS
@@ -105,11 +122,11 @@ def test_post_with_wrong_token_is_403(tmp_path: Path) -> None:
 
 
 def test_post_with_right_header_token_passes(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
-    token = _token(client, file_id)
+    client, _file_id, snapshot = _client(tmp_path)
+    token = _token(client)
     resp = client.post(
-        f"/files/{file_id}/rename",
-        data={"new_name": "two.mp3"},
+        PREVIEW,
+        data={"snapshot_id": snapshot, "template": TEMPLATE},
         headers={"X-CSRF-Token": token},
     )
     assert resp.status_code == 200
@@ -117,36 +134,36 @@ def test_post_with_right_header_token_passes(tmp_path: Path) -> None:
 
 
 def test_post_with_right_form_field_token_passes(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
-    token = _token(client, file_id)
+    client, _file_id, snapshot = _client(tmp_path)
+    token = _token(client)
     resp = client.post(
-        f"/files/{file_id}/rename",
-        data={"new_name": "two.mp3", FIELD: token},
+        PREVIEW,
+        data={"snapshot_id": snapshot, "template": TEMPLATE, FIELD: token},
     )
     assert resp.status_code == 200
 
 
 def test_get_never_needs_the_token(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
-    resp = client.get(f"/files/{file_id}/rename")
+    client, _file_id, _snapshot = _client(tmp_path)
+    resp = client.get("/batches/rename")
     assert resp.status_code == 200
     # And the token is in the page for the next POST.
     assert re.search(r'name="csrf-token" content="[^"]+"', resp.text) is not None
 
 
 def test_token_is_in_the_session_and_stable_across_pages(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
-    first = _token(client, file_id)
-    second = _token(client, file_id)
+    client, _file_id, _snapshot = _client(tmp_path)
+    first = _token(client)
+    second = _token(client)
     assert first == second
     assert len(first) >= 16  # secrets.token_urlsafe(32)
 
 
 def test_csrf_403_html_accept_renders_page(tmp_path: Path) -> None:
-    client, file_id = _client(tmp_path)
+    client, _file_id, snapshot = _client(tmp_path)
     resp = client.post(
-        f"/files/{file_id}/rename",
-        data={"new_name": "two.mp3"},
+        PREVIEW,
+        data={"snapshot_id": snapshot, "template": TEMPLATE},
         headers={"Accept": "text/html"},
     )
     assert resp.status_code == STATUS
@@ -170,10 +187,10 @@ def test_body_over_the_cap_is_403_and_not_fully_buffered(tmp_path: Path) -> None
     """A body over ``MAX_BODY`` with no token answers 403 ``INVALID_INPUT``, and
     an ASGI-level probe shows the middleware consumed no more than the cap
     plus one message of body before refusing (organize_music-ex1)."""
-    client, file_id = _client(tmp_path)
+    client, _file_id, _snapshot = _client(tmp_path)
     body = b"pad=" + b"a" * (MAX_BODY * 2)
     resp = client.post(
-        f"/files/{file_id}/rename",
+        PREVIEW,
         content=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
@@ -207,7 +224,7 @@ def test_body_over_the_cap_is_403_and_not_fully_buffered(tmp_path: Path) -> None
     scope: dict = {
         "type": "http",
         "method": "POST",
-        "path": "/files/1/rename",
+        "path": PREVIEW,
         "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
         "session": {TOKEN_KEY: "t" * 43},
     }
@@ -221,13 +238,13 @@ def test_body_over_the_cap_is_403_and_not_fully_buffered(tmp_path: Path) -> None
 def test_body_at_the_cap_with_a_valid_token_passes(tmp_path: Path) -> None:
     """A body of exactly ``MAX_BODY`` with the token in the form field still
     takes the replay path: the route reads the body back and answers 200."""
-    client, file_id = _client(tmp_path)
-    token = _token(client, file_id)
-    prefix = f"csrf_token={token}&new_name=two.mp3&pad=".encode()
+    client, _file_id, snapshot = _client(tmp_path)
+    token = _token(client)
+    prefix = f"csrf_token={token}&snapshot_id={snapshot}&template=Renamed%2F${{ext}}&pad=".encode()
     body = prefix + b"a" * (MAX_BODY - len(prefix))
     assert len(body) == MAX_BODY
     resp = client.post(
-        f"/files/{file_id}/rename",
+        PREVIEW,
         content=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
@@ -237,11 +254,11 @@ def test_body_at_the_cap_with_a_valid_token_passes(tmp_path: Path) -> None:
 
 def test_body_one_byte_over_the_cap_is_403(tmp_path: Path) -> None:
     """The boundary: a body one byte over ``MAX_BODY`` is refused."""
-    client, file_id = _client(tmp_path)
+    client, _file_id, _snapshot = _client(tmp_path)
     body = b"pad=" + b"a" * (MAX_BODY - len(b"pad=") + 1)
     assert len(body) == MAX_BODY + 1
     resp = client.post(
-        f"/files/{file_id}/rename",
+        PREVIEW,
         content=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )

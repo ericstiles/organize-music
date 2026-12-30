@@ -1,4 +1,5 @@
-"""The move operation: the tracer's one mutation (PLAN §6.2, issue b8p.22).
+"""The move operation: the library's one file mutation (PLAN §6.2, issue
+b8p.22; it shipped first as the Phase 1 tracer's mutation).
 ``run_move`` drives one operation through the §6.2 table
 ``planned -> intent -> [staged] -> applied -> committed`` and stops at a
 terminal state. It renames exactly one file, journaled in the operation log,

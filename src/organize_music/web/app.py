@@ -2,7 +2,7 @@
 
 ``create_app`` builds a FastAPI application over ``library.db``: a JSON
 ``/healthz`` probe, a redirect from ``/`` to ``/files``, the paged ``/files``
-list, and the rename-one preview/confirm routes (PLAN §6.4, issue b8p.30).
+list, and the rename-by-pattern preview/confirm routes (PLAN §6.4/§9.3).
 It also wires web auth (PLAN §9.4, organize_music-6tj.12): a signed session
 cookie and the ``/login``/``/logout`` routes; every route except ``/login``,
 ``/healthz`` and ``/static`` requires an authenticated session.
@@ -38,7 +38,6 @@ from organize_music.web import (
     routes_files,
     routes_jobs,
     routes_rename,
-    routes_rename_one,
 )
 from organize_music.web.errors import install_handlers
 
@@ -121,7 +120,6 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.include_router(routes_dupes.router, dependencies=protected)
     app.include_router(routes_jobs.router, dependencies=protected)
     app.include_router(routes_rename.router, dependencies=protected)
-    app.include_router(routes_rename_one.router, dependencies=protected)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
     app.add_api_route("/healthz", _healthz, methods=["GET"])
     app.state.job_worker = worker  # running worker (the routes read jobs themselves)

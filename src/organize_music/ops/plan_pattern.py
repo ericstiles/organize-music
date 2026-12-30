@@ -21,7 +21,7 @@ preview time no op id exists yet, so ``via`` (the intermediate name of a
 case-only rename) is computed with the row's ``file_id`` as the hint; the
 route recomputes the op's params with
 :func:`ops.move.plan_move_params` from the real op id when it persists
-the unit (as the rename tracer does in ``web/drafts.py``).
+the unit.
 """
 
 from __future__ import annotations

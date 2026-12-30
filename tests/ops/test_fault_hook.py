@@ -1,12 +1,12 @@
 """Tests for the ``OM_FAULT_SLEEP_AFTER`` fault hook in ``run_move`` (b8p.34).
 
-The tracer E2E (``scripts/tracer_e2e.sh``) proves crash recovery with a real
-process kill: it starts ``organize-music serve`` with
-``OM_FAULT_SLEEP_AFTER=<state>`` in the environment, starts a rename over
-HTTP, and ``kill -9``s the server in the 30 s window the hook opens after the
-op reaches the named state. For that to work the hook must sleep exactly 30 s
-after reaching the named state, and be a no-op when the variable is unset, so
-a normal run (and the restarted server) never waits.
+The hook opens a 30 s window after an op reaches the named state: an e2e
+crash test (b8p.34; its script drove the renamed tracer over HTTP and went
+with the tracer, organize_music-dnl.14.4) starts ``organize-music serve``
+with ``OM_FAULT_SLEEP_AFTER=<state>`` in the environment, starts a mutation,
+and ``kill -9``s the server in the window. For that to work the hook must
+sleep exactly 30 s after reaching the named state, and be a no-op when the
+variable is unset, so a normal run (and the restarted server) never waits.
 """
 
 from __future__ import annotations

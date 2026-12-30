@@ -98,10 +98,10 @@ class Env:
     def _token(self) -> str:
         """The session's CSRF token (P2-10), issued by any page render.
 
-        A fixed file id: the render (the 404/503 page when the database is
-        missing or the row is absent) issues the token into the session.
+        The ``/files`` list (a 503 not-initialised page when the database
+        is missing) issues the token into the session.
         """
-        html = self.client.get("/files/1/rename").text
+        html = self.client.get("/files").text
         match = re.search(r'name="csrf-token" content="([^"]+)"', html)
         assert match is not None
         return match.group(1)

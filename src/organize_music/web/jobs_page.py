@@ -1,14 +1,13 @@
 """Connection and response helpers for the jobs page (P2-12).
 
 Split from :mod:`~organize_music.web.routes_jobs` to keep both modules within
-the 200-line limit (the same split ``files_page.py`` and ``batch_result.py``
-use): the reader/writer connection dependencies and the PLAN §8 guard
-answers. Writes follow the confirm route
-(:mod:`~organize_music.web.rename_confirm`): when the process owns the writer
-lock (``serve`` holds it for its lifetime) the request's connection writes
-directly, otherwise it takes the lock (a second process holding it is a 503
-``WRITER_BUSY``). A missing database or schema is a 503 ``NOT_INITIALISED``,
-never a 500.
+the 200-line limit (the same split ``files_page.py`` uses): the reader/writer
+connection dependencies and the PLAN §8 guard answers. ``writer`` gates the
+mutations the way PLAN §6.4 "One writer" prescribes: when the process owns
+the writer lock (``serve`` holds it for its lifetime) the request's
+connection writes directly, otherwise it takes the lock (a second process
+holding it is a 503 ``WRITER_BUSY``). A missing database or schema is a 503
+``NOT_INITIALISED``, never a 500.
 """
 
 from __future__ import annotations

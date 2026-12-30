@@ -45,8 +45,7 @@ router = APIRouter()
 
 _LOG = logging.getLogger(__name__)
 
-# The mutation gate (PLAN §9.4): the same code and message as the tracer's
-# confirm (web/rename_confirm.py).
+# The mutation gate (PLAN §9.4): the plan §8 code and message.
 _DISABLED = "MUTATIONS_DISABLED"
 _DISABLED_MESSAGE = "mutations are disabled (config mutations_enabled: false)"
 # A scratch-write or enqueue failure: 503, what was written is removed.
@@ -57,7 +56,7 @@ def _open_drafts(state_dir: Path) -> sqlite3.Connection:
     """The scratch database with every table, whichever module created it.
 
     The preview creates the file through :func:`drafts_db.open_drafts`
-    (selections, drafts) and the rename tracer through
+    (selections, drafts); the mirror tables are created through
     :func:`web_drafts.open_drafts` (batches, operations); every table is an
     idempotent ``CREATE TABLE IF NOT EXISTS``, so both modules opening the
     same file is safe (see ``db/drafts_db.py``). The confirm writes the

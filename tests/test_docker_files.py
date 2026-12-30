@@ -3,9 +3,7 @@
 The sandbox has no Docker daemon, so these are plain text assertions on
 the two files: they pin the ownership fix (COPY --chown plus an
 omuser-owned workdir) and the nested egg-info exclusion that the image
-build needs (issue organize_music-b8p.40).  The real check is
-scripts/docker_tracer.sh, which the owner runs on a host with Docker
-(organize_music-b8p.39).
+build needs (issue organize_music-b8p.40).
 """
 
 from pathlib import Path

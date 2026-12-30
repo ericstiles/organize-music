@@ -7,15 +7,12 @@ the job page and the polled row fragment (template ``_job_row.html``) show
 'Files changed since preview. Re-preview?' with a link back to the rename
 form; nothing was written. A succeeded batch job shows its result counts
 and no stale message; a job that failed for another reason shows its error
-code and no stale message. The result page (``batch_result.html``, the
-rename-one tracer's confirm) shows the same message, a re-preview link and
-the 'nothing was written' note when the confirm is refused with
-``PREVIEW_STALE``; any other confirm error keeps the generic error div.
+code and no stale message. (The rename-one tracer's result page, which
+showed the same message, went with the tracer — organize_music-dnl.14.4.)
 """
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from pathlib import Path
 
@@ -23,16 +20,12 @@ from fastapi.testclient import TestClient
 
 from organize_music.config import load_config
 from organize_music.db import migrate
-from organize_music.db.files_repo import FilesRepo
 from organize_music.db.jobs_repo import JobsRepo
-from organize_music.models import FileRecord
 from organize_music.web.app import create_app
 from organize_music.web.auth_store import save_password
 
 NOW = "2026-01-01T00:00:00Z"
 PASSWORD = "stale-password"
-CONTENT = b"\x00track-one-audio-bytes\x00"
-REL = "artist/album/001-Song_1.mp3"
 # base_url makes TestClient send an allowed Host header (PLAN §9.4).
 BASE_URL = "http://127.0.0.1:8765"
 
@@ -160,104 +153,4 @@ def test_failed_job_with_other_error_does_not_show_stale_message(tmp_path: Path)
     assert "IO_ERROR" in resp.text
     assert STALE_MESSAGE not in resp.text
     assert RENAME_FORM_LINK not in resp.text
-    assert NOTHING_WRITTEN not in resp.text
-
-
-# ---------------------------------------------------------------------------
-# The result page (batch_result.html, the rename-one tracer's confirm)
-# ---------------------------------------------------------------------------
-
-
-class TracerEnv:
-    """A real library root with one file, a migrated library.db, a web
-    client (the shape of tests/web/test_rename_one.py's Env, trimmed to
-    what the stale result-page test needs)."""
-
-    def __init__(self, tmp_path: Path, mutations_enabled: bool = True) -> None:
-        self.root = tmp_path / "library"
-        self.state = tmp_path / "state"
-        self.state.mkdir()
-        self.db = self.state / "library.db"
-        src = self.root / REL
-        src.parent.mkdir(parents=True, exist_ok=True)
-        src.write_bytes(CONTENT)
-        st = src.stat()
-        conn = open_conn(self.db)
-        migrate(conn, self.db, self.state / "backups", NOW)
-        self.file_id = FilesRepo(conn).insert_scanned(
-            FileRecord(path=Path(REL), size=st.st_size, mtime_ns=st.st_mtime_ns, ext="mp3"),
-            "audio",
-            NOW,
-        )
-        conn.commit()
-        conn.close()
-        overrides = {
-            "library": self.root,
-            "library_mount": self.root,
-            "state_dir": self.state,
-            "work_dir": tmp_path / "work",
-            "purge_dir": tmp_path / "purge",
-            "mutations_enabled": mutations_enabled,
-            "library_mount_is_mount_point": False,
-        }
-        save_password(self.state, PASSWORD)
-        self.client = TestClient(
-            create_app(load_config(None, overrides=overrides)), base_url=BASE_URL
-        )
-        self.client.post("/login", data={"password": PASSWORD})
-        # The first page render issues the session CSRF token (P2-10).
-        match = re.search(
-            r'name="csrf-token" content="([^"]+)"',
-            self.client.get(f"/files/{self.file_id}/rename").text,
-        )
-        assert match is not None, "no csrf-token meta rendered"
-        self.token = match.group(1)
-
-    def preview(self, new_name: str) -> TestClient.Response:
-        data = {"new_name": new_name, "csrf_token": self.token}
-        return self.client.post(f"/files/{self.file_id}/rename", data=data)
-
-    def confirm(self) -> TestClient.Response:
-        conn = open_conn(self.state / "drafts.db")
-        row = conn.execute("SELECT batch_id FROM batches ORDER BY batch_id DESC LIMIT 1")
-        batch_id = int(row.fetchone()["batch_id"])
-        conn.close()
-        return self.client.post(f"/batches/{batch_id}/confirm", data={"csrf_token": self.token})
-
-    def bump_row(self) -> None:
-        """Simulate an external change (a scan) between preview and confirm."""
-        conn = open_conn(self.db)
-        conn.execute(
-            "UPDATE files SET size = size + 5, row_version = row_version + 1 WHERE file_id = ?",
-            (self.file_id,),
-        )
-        conn.commit()
-        conn.close()
-
-
-def test_stale_confirm_shows_message_and_repreview_link(tmp_path: Path) -> None:
-    """Preview, an external row change, then confirm: the 409 result page
-    (batch_result.html) shows the plan §8 message, the re-preview link to
-    the file's rename form, and the nothing-was-written note."""
-    env = TracerEnv(tmp_path)
-    assert env.preview("001-Renamed.mp3").status_code == 200
-    env.bump_row()
-    resp = env.confirm()
-    assert resp.status_code == 409
-    assert STALE_MESSAGE in resp.text
-    assert f'href="/files/{env.file_id}/rename"' in resp.text
-    assert NOTHING_WRITTEN in resp.text
-    assert "PREVIEW_STALE" in resp.text
-
-
-def test_non_stale_confirm_error_keeps_the_generic_error_div(tmp_path: Path) -> None:
-    """A confirm refused for another reason (mutations disabled, 403)
-    keeps the generic code+message error div and shows no stale message."""
-    env = TracerEnv(tmp_path, mutations_enabled=False)
-    assert env.preview("001-Renamed.mp3").status_code == 200
-    resp = env.confirm()
-    assert resp.status_code == 403
-    assert "MUTATIONS_DISABLED" in resp.text
-    assert "mutations are disabled" in resp.text
-    assert STALE_MESSAGE not in resp.text
     assert NOTHING_WRITTEN not in resp.text
