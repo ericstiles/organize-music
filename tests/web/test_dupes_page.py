@@ -10,6 +10,7 @@ a missing database is a 503, never a created file, never a 500.
 
 from __future__ import annotations
 
+import base64
 import sqlite3
 from pathlib import Path
 
@@ -26,6 +27,13 @@ NOW = "2026-01-01T00:00:00Z"
 TEST_PASSWORD = "dupes-password"
 BASE_URL = "http://127.0.0.1:8765"
 HTML = {"Accept": "text/html"}
+
+# URL-safe, unpadded base64 Chromaprint fingerprints (8 bytes each). _FP_B
+# differs from _FP_A by one bit (similarity 1 - 1/64 = 0.984); _FP_C differs
+# from both by many bits, so it never clusters with them.
+_FP_A = base64.urlsafe_b64encode(bytes.fromhex("0000000000000000")).decode().rstrip("=")
+_FP_B = base64.urlsafe_b64encode(bytes.fromhex("0000000000000001")).decode().rstrip("=")
+_FP_C = base64.urlsafe_b64encode(bytes.fromhex("ffffffffffffffff")).decode().rstrip("=")
 
 
 def open_conn(path: Path) -> sqlite3.Connection:
@@ -238,3 +246,60 @@ def test_dupes_escapes_html_in_tag_values(tmp_path: Path) -> None:
     assert payload not in resp.text
     # ...but its escaped form does, so the value is still shown.
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in resp.text
+
+
+# --- the likely-duplicates section (hpg.9) ---------------------------------
+
+
+def test_likely_dupes_page_lists_groups_advisory(tmp_path: Path) -> None:
+    # A lossless + a lossy encoding of one recording (similar fingerprints,
+    # equal durations) form one likely-duplicate group; a dissimilar file is
+    # on its own. None carry an audio_hash, so the exact-hash section is empty.
+    c = client_with(
+        tmp_path,
+        [
+            (
+                "a/one.flac",
+                9_000_000,
+                {"ext": "flac", "fingerprint": _FP_A, "duration_seconds": 200.0},
+            ),
+            (
+                "b/one.mp3",
+                4_000_000,
+                {"fingerprint": _FP_B, "duration_seconds": 200.0, "bitrate_kbps": 192},
+            ),
+            (
+                "c/unique.mp3",
+                5_000_000,
+                {"fingerprint": _FP_C, "duration_seconds": 300.0, "bitrate_kbps": 192},
+            ),
+        ],
+    )
+    resp = c.get("/dupes")
+    assert resp.status_code == 200
+    text = resp.text
+    # The advisory "Likely duplicates" section is present and marked needs-review.
+    assert "Likely duplicates" in text
+    assert "needs review" in text
+    # The group's members are listed, each linking to /files/{id}...
+    assert "a/one.flac" in text
+    assert "b/one.mp3" in text
+    assert 'href="/files/1"' in text
+    assert 'href="/files/2"' in text
+    # ...and the keeper is suggested (the lossless copy is marked to keep)...
+    assert "keep" in text
+    # ...while the dissimilar unique file is not part of the likely section.
+    assert "c/unique.mp3" not in text
+    # No keeper application or quarantine control is exposed: no POST forms.
+    assert 'method="post"' not in text
+
+
+def test_likely_dupes_missing_db_is_503(tmp_path: Path) -> None:
+    # A fresh state_dir has no library.db; the read-only /dupes request (which
+    # also reads the fingerprint rows) must answer 503, never 500, and must not
+    # create the file.
+    c = logged_in(tmp_path)
+    db = tmp_path / "library.db"
+    resp = c.get("/dupes")
+    assert resp.status_code == 503
+    assert not db.exists()

@@ -52,4 +52,52 @@
     <button type="submit" name="page" value="{{ page + 1 }}" {% if page >= pages %}disabled{% endif %}>Next</button>
   </form>
 </section>
+
+{# Likely duplicates (hpg.9): an advisory section of fingerprint-similar groups.
+   A fingerprint match is not a confirmed duplicate, so this needs human review
+   and exposes NO keeper action or quarantine control (acting is Phase 9). #}
+<section class="likely-dupes">
+  <h2>Likely duplicates (fingerprint &mdash; needs review)</h2>
+  <p class="banner">
+    Advisory: these are acoustic-fingerprint matches, not confirmed duplicates.
+    Review each group before acting &mdash; nothing is moved or quarantined here.
+  </p>
+  <p class="summary">{{ likely_count }} group{{ 's' if likely_count != 1 }}</p>
+  {% if likely_groups %}
+  {% for group in likely_groups %}
+  <div class="likely-group" data-similarity="{{ group.similarity }}">
+    <h3>
+      {{ group.members | length }} likely duplicates
+      &middot; min similarity {{ '%.2f' | format(group.similarity) }}
+    </h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Path</th>
+          <th>Size</th>
+          <th>Ext</th>
+          <th>Bitrate</th>
+          <th>Duration</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in group.members %}
+        <tr data-file-id="{{ m.file_id }}" {% if m.file_id == group.keeper %}class="keeper"{% endif %}>
+          <td class="path">
+            {% if m.file_id == group.keeper %}<span class="keep">keep</span> {% endif %}<a href="/files/{{ m.file_id }}">{{ likely_paths.get(m.file_id) or m.path_key or '—' }}</a>
+          </td>
+          <td>{{ m.size }}</td>
+          <td>{{ m.ext }}</td>
+          <td>{{ m.bitrate_kbps if m.bitrate_kbps is not none else '—' }}</td>
+          <td>{{ '%.0f' | format(m.duration_seconds) if m.duration_seconds is not none else '—' }} s</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="empty">No likely-duplicate groups.</p>
+  {% endif %}
+</section>
 {% endblock %}
