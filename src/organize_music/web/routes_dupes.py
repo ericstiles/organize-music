@@ -27,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.responses import HTMLResponse, Response
 
-from organize_music.db import dupes_query
+from organize_music.db import dupes_query, likely_dupes_query
 from organize_music.db.connection import open_reader
 
 # PLAN §9.3: 20 duplicate groups per page.
@@ -94,6 +94,7 @@ def dupes(
         count = dupes_query.group_count(conn)
         summary = dupes_query.summary(conn)
         bitrates = _member_bitrates(conn, groups)
+        likely = likely_dupes_query.likely_dupes(conn)
     except sqlite3.OperationalError:
         # The file exists but the schema is not applied yet (a 0-byte file or
         # a partially migrated database): treat it as not initialised.
@@ -117,6 +118,9 @@ def dupes(
         "extra_copies": extra,
         "reclaim_gb": f"{reclaimable / _BYTES_PER_GB:.2f}",
         "bitrates": bitrates,
+        "likely_groups": likely.groups[:_PAGE_SIZE],
+        "likely_paths": likely.paths,
+        "likely_count": likely.group_count,
     }
     template = request.app.state.templates
     return template.TemplateResponse(request, "dupes.html", ctx)

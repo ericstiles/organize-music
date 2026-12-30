@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from organize_music.dupes_report import DupesSummary, build_groups, render_duplicates_report
+from organize_music.fingerprint.grouping import FingerprintRow, LikelyGroup
 
 WHEN = datetime(2026, 11, 4, 9, 30)
 MB = 1_000_000
@@ -107,4 +108,46 @@ def test_failures_listed_and_empty_report() -> None:
     assert "| `bad.mp3` | PermissionError: denied |" in render_duplicates_report(failed)
     text = render_duplicates_report(empty)
     assert "| Groups of byte-identical files | 0 |" in text
-    assert text.count("_None._") == 3
+    # Four sections render an empty NONE line each: overlap, groups, failures,
+    # and the advisory likely-duplicates section (hpg.9).
+    assert text.count("_None._") == 4
+
+
+def _likely_group() -> LikelyGroup:
+    """Two encodings of one recording: the lossless flac is the advisory keeper."""
+    keeper = FingerprintRow(
+        file_id=1,
+        path_key="a/one.flac",
+        fingerprint="fp-a",
+        duration_seconds=200.0,
+        ext="flac",
+        bitrate_kbps=None,
+        size=9_000_000,
+    )
+    other = FingerprintRow(
+        file_id=2,
+        path_key="b/one.mp3",
+        fingerprint="fp-b",
+        duration_seconds=200.0,
+        ext="mp3",
+        bitrate_kbps=192,
+        size=4_000_000,
+    )
+    return LikelyGroup(members=(keeper, other), keeper=1, similarity=0.98)
+
+
+def test_report_has_likely_duplicates_section() -> None:
+    text = render_duplicates_report(summary(likely=(_likely_group(),)))
+
+    # A clearly-labelled advisory section, separate from the byte-identical one.
+    assert "Likely duplicates" in text
+    assert "needs review" in text
+    assert "Advisory" in text
+    # The group's members are listed, with the keeper marked.
+    assert "a/one.flac" in text
+    assert "b/one.mp3" in text
+    assert "keep" in text
+    # An empty set renders the section with its NONE line, not an error.
+    empty = render_duplicates_report(summary(likely=()))
+    assert "Likely duplicates" in empty
+    assert "_None._" in empty

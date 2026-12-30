@@ -11,6 +11,7 @@ from itertools import combinations
 from pathlib import Path
 
 from organize_music.dedup import md5_groups
+from organize_music.fingerprint.grouping import LikelyGroup
 from organize_music.markdown import NONE_LINE, cell, code
 
 GROUP_LIMIT = 200
@@ -38,6 +39,7 @@ class DupesSummary:
     candidates: int
     groups: tuple[DupGroup, ...]
     failures: tuple[tuple[Path, str], ...]
+    likely: tuple[LikelyGroup, ...] = ()
 
 
 def build_groups(hashes: Mapping[Path, str], sizes: Mapping[Path, int]) -> tuple[DupGroup, ...]:
@@ -112,6 +114,18 @@ def _failures(summary: DupesSummary) -> list[str]:
     return lines + [f"| {code(p)} | {cell(e)} |" for p, e in summary.failures]
 
 
+def _likely(summary: DupesSummary) -> list[str]:
+    t = "## Likely duplicates (fingerprint) — needs review; Advisory: not confirmed"
+    if not summary.likely:
+        return [t, NONE_LINE]
+    lines = [t, ""]
+    for n, g in enumerate(summary.likely[:GROUP_LIMIT], 1):
+        keeper = code(next(m for m in g.members if m.file_id == g.keeper).path_key)
+        lines.append(f"### {n}. {len(g.members)} likely duplicates (keep {keeper})")
+        lines += [f"- {code(m.path_key or '?')} ({m.ext})" for m in g.members]
+    return lines
+
+
 def render_duplicates_report(summary: DupesSummary) -> str:
     header = [
         "# Duplicates Report",
@@ -127,5 +141,6 @@ def render_duplicates_report(summary: DupesSummary) -> str:
         _overlap(summary),
         _groups(summary),
         _failures(summary),
+        _likely(summary),
     ]
     return "\n\n".join("\n".join(s) for s in sections) + "\n"
