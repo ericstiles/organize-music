@@ -1,6 +1,6 @@
 """Tests for the committed-retag row update (PLAN §6.3, issue organize_music-mau.4).
 
-``files_write.update_after_retag`` is the DB half of a committed retag: it
+``files_write_retag.update_after_retag`` is the DB half of a committed retag: it
 writes ``size``, ``mtime_ns``, ``raw_tags``, the tag fields (source
 ``'tag'``) and the hash stamp (the same hash, re-stamped with the fresh
 size/mtime) and bumps ``row_version`` by one, guarded by the same
@@ -17,7 +17,8 @@ import pytest
 
 from organize_music.db import migrate
 from organize_music.db.files_repo import FilesRepo
-from organize_music.db.files_write import StaleRow, update_after_retag
+from organize_music.db.files_write import StaleRow
+from organize_music.db.files_write_retag import update_after_retag
 from organize_music.models import FileRecord
 
 NOW = "2026-03-01T00:00:00Z"

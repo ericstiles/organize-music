@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from organize_music.audiohash import audio_hash
-from organize_music.db import files_write
+from organize_music.db import files_write_retag
 from organize_music.errors import AppError
 from organize_music.fsops.space import require_free
 from organize_music.ops.context import OpContext
@@ -174,7 +174,7 @@ def _applied(op: Operation, ctx: OpContext) -> Operation:
     raw, fields = json.dumps(read_tags(path).tags), read_fields(path)
 
     def update(conn: object) -> None:
-        files_write.update_after_retag(conn, file_id, ver, size, mtime, raw, fields, now)
+        files_write_retag.update_after_retag(conn, file_id, ver, size, mtime, raw, fields, now)
 
     return ctx.oplog.transition(op.op_id, "committed", extra=update)
 
