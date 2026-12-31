@@ -30,7 +30,7 @@ from organize_music.db.jobs_repo import JobsRepo
 from organize_music.fsops.primitives import DestinationExists, UnsupportedPlatform
 from organize_music.fsops.protocol import RealFs
 from organize_music.jobs.worker import JobContext
-from organize_music.ops import batch_runner
+from organize_music.ops import step_dispatch
 from organize_music.ops.batch_runner import BatchResult, run_batch
 from organize_music.ops.context import OpContext
 from organize_music.ops.move import plan_move_params
@@ -581,7 +581,7 @@ def test_exception_after_a_terminal_op_counts_the_ops_own_state(
     env = BatchEnv(tmp_path)
     # Tamper unit 2's source so its move commits 'failed'/PRECONDITION_FAILED.
     (env.root / env.srcs[1]).write_bytes(b"tampered-and-longer-bytes")
-    real_run_move = batch_runner.run_move
+    real_run_move = step_dispatch.run_move
 
     def flaky_run_move(op: Operation, ctx: OpContext) -> Operation:
         out = real_run_move(op, ctx)
@@ -589,7 +589,7 @@ def test_exception_after_a_terminal_op_counts_the_ops_own_state(
             raise OSError(errno.EIO, "raised after the op committed")
         return out
 
-    monkeypatch.setattr(batch_runner, "run_move", flaky_run_move)
+    monkeypatch.setattr(step_dispatch, "run_move", flaky_run_move)
     result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
     # The op committed 'failed'/PRECONDITION_FAILED before the raise, so the
     # runner counts the op's own terminal state, not the mapped OSError.

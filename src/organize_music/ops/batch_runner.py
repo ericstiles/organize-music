@@ -1,9 +1,12 @@
 """The batch runner: execute a confirmed batch unit by unit (PLAN §6.4, P4-4).
 
-``run_batch`` drives the batch's planned operations through the move op in
-``unit_seq`` order, applying the plan's stop and cancel rules: a per-unit
-error (``PRECONDITION_FAILED``, ``COLLISION``, ``UNSUPPORTED_FORMAT`` or any
-other non-stopping code) records the unit and the run continues; a
+``run_batch`` drives the batch's planned operations in ``unit_seq`` order
+through the runner of each step's kind (``ops/step_dispatch.py``:
+``retag`` -> :func:`~organize_music.ops.retag.run_retag`, ``move`` ->
+:func:`~organize_music.ops.move.run_move`), applying the plan's stop and
+cancel rules: a per-unit error (``PRECONDITION_FAILED``, ``COLLISION``,
+``UNSUPPORTED_FORMAT`` or any other non-stopping code) records the unit and
+the run continues; a
 :data:`~organize_music.errors.STOPS_BATCH` code or three consecutive
 ``PERMISSION`` errors (a runner rule, deliberately not in ``STOPS_BATCH``)
 marks the remaining planned ops ``skipped`` and ends the batch ``stopped``;
@@ -24,15 +27,12 @@ from dataclasses import dataclass
 from itertools import groupby
 
 from organize_music.errors import STOPS_BATCH, ErrorCode
-from organize_music.fsops.errno_map import from_oserror
-from organize_music.fsops.primitives import DestinationExists, UnsupportedPlatform
 from organize_music.jobs.worker import JobContext
 from organize_music.ops.batch_art import classify_units
 from organize_music.ops.context import OpContext
 from organize_music.ops.dirs import kept_info_dir, kept_message
-from organize_music.ops.move import run_move
 from organize_music.ops.oplog_repo import Operation
-from organize_music.ops.states import TERMINAL
+from organize_music.ops.step_dispatch import run_step
 
 __all__ = ["BatchResult", "run_batch"]
 
@@ -112,7 +112,7 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
         committed = failed_steps = 0
         unit_stop: str | None = None
         for step, op in enumerate(ops):
-            state, code = _run_step(opctx, op)
+            state, code = run_step(opctx, op)
             if state == "committed":
                 committed += 1
                 permission_streak = 0
@@ -180,31 +180,6 @@ def _skip_ops(opctx: OpContext, ops: list[Operation]) -> None:
     """Mark every remaining planned op ``skipped`` (one durable transition each)."""
     for op in ops:
         opctx.oplog.transition(op.op_id, "skipped")
-
-
-def _run_step(opctx: OpContext, op: Operation) -> tuple[str, str | None]:
-    """Run one planned step to a terminal state; return ``(state, code)``.
-
-    When ``run_move`` raises, the op is left durable and non-terminal for
-    startup recovery (the contract ``ops/recover.py`` relies on) and the
-    raised error is mapped: ``OSError`` through :func:`from_oserror`,
-    ``DestinationExists`` as ``COLLISION``, ``UnsupportedPlatform`` as
-    ``UNSUPPORTED_PLATFORM``.
-    """
-    try:
-        final = run_move(op, opctx)
-    except OSError as exc:
-        code = from_oserror(exc).code.value
-    except DestinationExists:
-        code = ErrorCode.COLLISION.value
-    except UnsupportedPlatform:
-        code = ErrorCode.UNSUPPORTED_PLATFORM.value
-    else:
-        return final.state, None if final.state == "committed" else final.error_code
-    current = opctx.oplog.get(op.op_id)
-    if current.state in TERMINAL:  # a terminal op after a raise: count its own state
-        return current.state, current.error_code
-    return current.state, code  # non-terminal: the op is left for recovery
 
 
 def _stop_decision(code: str | None, streak: int) -> str | None:
