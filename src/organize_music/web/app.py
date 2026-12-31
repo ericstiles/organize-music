@@ -35,6 +35,7 @@ from organize_music.web import (
     csrf,
     hosts,
     routes_dupes,
+    routes_file_detail,
     routes_files,
     routes_jobs,
     routes_rename,
@@ -118,6 +119,7 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     # Every route except /login, /healthz and /static requires a session.
     protected = [Depends(auth.require_login)]
     app.include_router(routes_files.router, dependencies=protected)
+    app.include_router(routes_file_detail.router, dependencies=protected)
     app.include_router(routes_dupes.router, dependencies=protected)
     app.include_router(routes_jobs.router, dependencies=protected)
     app.include_router(routes_rename.router, dependencies=protected)

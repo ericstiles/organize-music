@@ -1,0 +1,68 @@
+{# Read-only file detail page (P6-4, organize_music-20b): one file's stored
+   tags with their provenance sources, its raw tags, status and hash. The
+   data is ``FileDetail`` (db/file_detail_query.py); the Tags rows come from
+   the route's ``tag_rows``. No edit control here (organize_music-mau.12);
+   history and undo arrive with organize_music-d6y.5. #}
+{% extends "base.html" %}
+{% block title %}File {{ detail.file_id }}{% endblock %}
+{% block content %}
+<section class="file-detail">
+  <h2>File {{ detail.file_id }} &middot; {{ detail.path or detail.last_path }}</h2>
+  <p><a href="/files">&larr; Back to files</a></p>
+
+  <dl class="detail">
+    <dt>Path</dt><dd>{{ detail.path or detail.last_path }}</dd>
+    <dt>Status</dt><dd>{{ detail.status }}</dd>
+    <dt>Kind</dt><dd>{{ detail.kind }}</dd>
+    <dt>Ext</dt><dd>{{ detail.ext }}</dd>
+    <dt>Size</dt><dd>{{ detail.size }}</dd>
+    <dt>Mtime</dt><dd>{{ detail.mtime_ns }}</dd>
+    <dt>Updated</dt><dd>{{ detail.updated_at }}</dd>
+    <dt>Duration</dt>
+    <dd>{% if detail.duration_seconds is none %}—{% else %}{{ detail.duration_seconds }} s{% endif %}</dd>
+    <dt>Bitrate</dt>
+    <dd>{% if detail.bitrate_kbps is none %}—{% else %}{{ detail.bitrate_kbps }} kbps{% endif %}</dd>
+    <dt>Hash kind</dt><dd>{{ detail.hash_kind or "—" }}</dd>
+    <dt>Audio hash</dt><dd>{{ detail.audio_hash or "—" }}</dd>
+  </dl>
+
+  {% if detail.read_error %}
+  <p class="read-error">Read error: {{ detail.read_error }}</p>
+  {% endif %}
+
+  <h3>Tags</h3>
+  <table class="tags">
+    <thead>
+      <tr><th>Field</th><th>Value</th><th>Source</th></tr>
+    </thead>
+    <tbody>
+      {% for label, value, source in tag_rows %}
+      <tr>
+        <td>{{ label }}</td>
+        <td>{{ value if value is not none else "—" }}</td>
+        <td>{{ source }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>Raw tags</h3>
+  {% if detail.raw_tags %}
+  <table class="raw-tags">
+    <thead>
+      <tr><th>Key</th><th>Value</th></tr>
+    </thead>
+    <tbody>
+      {% for key, value in detail.raw_tags | dictsort %}
+      <tr>
+        <td>{{ key }}</td>
+        <td>{{ value }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="empty">No raw tags.</p>
+  {% endif %}
+</section>
+{% endblock %}

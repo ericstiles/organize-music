@@ -26,7 +26,7 @@
     <tr data-file-id="{{ row.file_id }}">
       <td><input type="checkbox" name="selected" value="{{ row.file_id }}" /></td>
       <td>{{ row.file_id }}</td>
-      <td class="path">{{ row.path or row.last_path }}</td>
+      <td class="path"><a href="/files/{{ row.file_id }}">{{ row.path or row.last_path }}</a></td>
       <td>{{ row.artist or "—" }}</td>
       <td>{{ row.album or "—" }}</td>
       <td class="title">{{ row.title or "—" }}</td>
