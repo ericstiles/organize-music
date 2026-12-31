@@ -38,6 +38,7 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
+import pytest
 from support.faulty_fs import FaultyFs, SimulatedCrash, count_calls
 from support.invariants import assert_consistent
 
@@ -142,16 +143,24 @@ def test_recover_all_pass_crash_matrix(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_needs_attention_transition_commit_crash(tmp_path: Path) -> None:
+def test_needs_attention_transition_commit_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Crash the commit of the ``needs_attention`` transition (the op row).
 
-    The dispatcher's own durable write: an active op of an unregistered
-    kind (a ``retag``) goes to terminal ``needs_attention`` in one
-    transaction (recover.py:80-84).  A crash in that commit must leave
-    the op row untouched and the JSONL mirror unwritten (the mirror is
-    appended only after a successful commit, oplog_repo.py:163); a
-    clean pass on a fresh connection (a simulated restart) converges.
+    The dispatcher's own durable write: an active op whose kind has no
+    registered recovery goes to terminal ``needs_attention`` in one
+    transaction (``_no_recovery`` in recover.py).  Both kinds the
+    ``operations`` schema admits are registered now (P5-4), so the
+    fallback is reached by emptying the ``_RECOVERIES`` registry on a
+    ``retag`` op.  A crash in that commit must leave the op row
+    untouched and the JSONL mirror unwritten (the mirror is appended
+    only after a successful commit, oplog_repo.py:163); a clean pass on
+    a fresh connection (a simulated restart) converges.
     """
+    import organize_music.ops.recover as recover_mod
+
+    monkeypatch.setattr(recover_mod, "_RECOVERIES", {})
     lib = Lib(tmp_path)
     lib.add_file("a/one.mp3", b"retag-bytes")
     op_move = lib.add_op("a/one.mp3", "a/new/one.mp3")  # planned: not active
