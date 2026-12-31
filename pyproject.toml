@@ -44,6 +44,10 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-v --strict-markers"
+# Keep only the latest run's temp dirs (failed tests only) so the 512 MB
+# sandbox /tmp does not fill up; each run can leave ~100 MB behind.
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"
 
 [tool.ruff]
 line-length = 100
