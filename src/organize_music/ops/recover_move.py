@@ -6,13 +6,13 @@ mean that an entry exists at the op's ``src``, ``via`` and ``dst`` names,
 checked with :meth:`FsOps.entry_exists` on the *exact* names (a case-only
 rename that finished shows D only).  The ``dst`` name resolves under the op's
 destination base (``move._dest_base``): a ``'purge'`` move's destination
-lives under the purge directory, not the library root.  The one action that
-removes anything is restricted to the rows where exactly one name exists, and
-whenever two of the three names exist at once nothing is removed: an exFAT
-power cut between writing the new directory entry and clearing the old one
-leaves two entries sharing one cluster chain, and deleting one frees the
-other's data.  Such states, like every other ambiguity, stop for a human as
-``needs_attention``.
+lives under the purge directory, a ``'quarantine'`` move's under the quarantine
+directory, not the library root.  The one action that removes anything is
+restricted to the rows where exactly one name exists, and whenever two of the
+three names exist at once nothing is removed: an exFAT power cut between
+writing the new directory entry and clearing the old one leaves two entries
+sharing one cluster chain, and deleting one frees the other's data.  Such
+states, like every other ambiguity, stop for a human as ``needs_attention``.
 """
 
 from __future__ import annotations
@@ -49,8 +49,9 @@ def _recover_active(op: Operation, ctx: OpContext) -> Operation:
     """The §6.2 recovery table for a move in ``intent``, ``staged`` or ``applied``.
 
     ``dst`` resolves under the op's destination base (``move._dest_base``: the
-    purge directory for a ``'purge'`` ``dst_root``, else the library root);
-    ``via`` always sits in the source folder under the library root.
+    purge directory for a ``'purge'`` ``dst_root``, the quarantine directory
+    for ``'quarantine'``, else the library root); ``via`` always sits in the
+    source folder under the library root.
     """
     src = ctx.root / str(op.params["src"])
     dst = _dest_base(ctx, op) / str(op.params["dst"])
@@ -108,7 +109,7 @@ def _dst_only(ctx: OpContext, op: Operation, dst: Path) -> Operation:
     file_id = op.file_id
     expect_version = op.expect_row_version
     dst_rel = str(op.params["dst"])
-    parked = op.params.get("dst_root") == "purge"
+    parked = op.params.get("dst_root") in ("purge", "quarantine")
 
     def update(conn: object) -> None:
         files_write.update_path(

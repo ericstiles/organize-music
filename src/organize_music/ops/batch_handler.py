@@ -72,6 +72,11 @@ def batch_handler(ctx: JobContext, config: Config) -> JobResult:
                 ErrorCode.PREVIEW_STALE,
                 f"{len(stale)} of {len(draft.ops)} planned ops changed since the preview",
             )
+        if draft.kind == "quarantine" and config.quarantine is None:
+            # No quarantine directory configured: fail the job before the
+            # draft is consumed, so nothing is written (plan C4); the op-level
+            # defense in ``move._planned`` covers a direct ``run_move``.
+            return _fail(ErrorCode.INTERNAL, "no quarantine directory configured")
         # Consumed before the copy: a crash in between loses the draft but
         # changes nothing.
         _delete_draft(dconn, draft_id)
@@ -174,6 +179,7 @@ def _op_context(conn: sqlite3.Connection, config: Config, root: Path) -> OpConte
         oplog=OplogRepo(conn, mirror=make_mirror(config.work_dir, utcnow), clock=utcnow),
         conn=conn,
         clock=utcnow,
+        quarantine_dir=config.quarantine,
     )
 
 

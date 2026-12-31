@@ -10,10 +10,10 @@ compare-and-set: nobody may have changed the row since the precondition was read
 A guard mismatch (stale version, or a non-``'present'`` row) leaves the row
 untouched and raises :class:`StaleRow`; a ``path_key`` that collides with
 another row's (the exFAT case-insensitive unique index) raises :class:`PathTaken`.
-With ``parked=True`` (a committed purge move, PLAN §6.9) the row is parked in
-the purge folder instead: the ``'gone'`` shape with ``last_path`` and
-``purged_at`` set. ``update_path`` commits nothing: the caller wraps it with
-the op state change in one transaction.
+With ``parked=True`` (a committed purge or quarantine move, PLAN §6.9 / plan C4)
+the row is parked in the destination folder instead: the ``'gone'`` shape with
+``last_path`` and ``purged_at`` set. ``update_path`` commits nothing: the caller
+wraps it with the op state change in one transaction.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ def update_path(
     ``last_path``, ``size``, ``mtime_ns`` and ``updated_at``, and bumps
     ``row_version`` by one, but only when the current ``row_version`` equals
     ``expect_row_version`` and ``status`` is ``'present'``. With ``parked``
-    (a purge move) the row is parked instead: status ``'gone'``, ``path`` and
+    (a purge or quarantine move) the row is parked instead: status ``'gone'``, ``path`` and
     ``path_key`` NULL (the row yields the library's collision key, I1),
     ``last_path`` ``new_path``, ``purged_at`` set. Raises :class:`StaleRow`
     when nothing matched and :class:`PathTaken` on a ``path_key`` collision.
