@@ -51,6 +51,7 @@ def _make_draft(
     srcs: list[str],
     dsts: list[str],
     now: str,
+    kind: str = "rename",
 ) -> int:
     """A draft batch in ``drafts.db`` moving each ``srcs[i]`` to ``dsts[i]``
     (one planned move op per unit, unit_seq 0..n-1); returns the draft id.
@@ -63,8 +64,8 @@ def _make_draft(
     try:
         cur = dconn.execute(
             "INSERT INTO batches (kind, state, description, request_json, created_at) "
-            "VALUES ('rename', 'draft', ?, ?, ?)",
-            ("batch handler test", "{}", now),
+            "VALUES (?, 'draft', ?, ?, ?)",
+            (kind, "batch handler test", "{}", now),
         )
         batch_id = int(cur.lastrowid)
         rows = []
@@ -108,7 +109,7 @@ class HandlerEnv:
     unit, and a queued ``batch`` job carrying the draft id over the same
     write connection to ``library.db``."""
 
-    def __init__(self, base: Path, units: int = 5) -> None:
+    def __init__(self, base: Path, units: int = 5, kind: str = "rename") -> None:
         self.root = base / "lib"
         (self.root / "a").mkdir(parents=True)
         (self.root / "b").mkdir(parents=True)
@@ -139,7 +140,7 @@ class HandlerEnv:
             self.dsts.append(dst_rel)
         self.conn.commit()
         self.repo = JobsRepo(self.conn, lambda: NOW)
-        self.draft_id = _make_draft(self.state_dir, self.conn, self.srcs, self.dsts, NOW)
+        self.draft_id = _make_draft(self.state_dir, self.conn, self.srcs, self.dsts, NOW, kind)
         self.job_id = self.repo.enqueue("batch", self.draft_id)
         self.job = self.repo.get(self.job_id)
         assert self.job is not None
@@ -361,6 +362,27 @@ def test_unmounted_library_refuses_with_library_not_mounted(
     assert env.library_batch() is None
     assert env.library_ops() == []
     assert env.draft_row() is not None  # not consumed
+
+
+def test_quarantine_batch_without_quarantine_dir_fails_job(tmp_path: Path) -> None:
+    """A quarantine draft without a configured quarantine directory fails the
+    whole job with INTERNAL before the draft is consumed (plan C4).
+
+    Host-independent by construction: ``quarantine`` is forced to ``None`` on
+    the built config -- ``load_config`` skips ``None`` overrides, so a host's
+    ``MUSIC_QUARANTINE``, config file or library-defaulted quarantine must not
+    supply one.
+    """
+    env = HandlerEnv(tmp_path, kind="quarantine")
+    config = dataclasses.replace(env.config(), quarantine=None)
+    result = handler(env.job_ctx(), config)
+    assert result.state == "failed"
+    assert result.error is not None
+    assert result.error[0] == "INTERNAL"
+    assert env.library_batch() is None  # nothing was copied into library.db
+    assert env.library_ops() == []
+    # The draft survives so the UI can offer to re-preview.
+    assert env.draft_row() is not None
 
 
 @pytest.mark.parametrize("mount_declared", [False, True], ids=["mount-check-off", "mount-check-on"])

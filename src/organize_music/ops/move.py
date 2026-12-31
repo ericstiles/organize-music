@@ -27,7 +27,8 @@ def plan_move_params(src: str, dst: str, op_id_hint: str) -> dict[str, object]:
     """The ``params_json`` a move op starts with (PLAN §6.2).
     ``via`` is the intermediate name for a case-only rename (``<parent>/
     .om-<op_id>.tmp`` in the source folder); ``created_dirs`` is filled in by
-    :func:`run_move`. ``dst_root`` is ``'library'`` (quarantine is later).
+    :func:`run_move`. ``dst_root`` is the destination root: ``'library'``
+    (the default), ``'purge'`` or ``'quarantine'``.
     """
     via = None
     if is_case_only(src, dst):
@@ -36,11 +37,16 @@ def plan_move_params(src: str, dst: str, op_id_hint: str) -> dict[str, object]:
     return {"src": src, "dst": dst, "via": via, "created_dirs": [], "dst_root": "library"}
 
 
-def _dest_base(ctx: OpContext, op: Operation) -> Path:
+def _dest_base(ctx: OpContext, op: Operation) -> Path | None:
     """The base dir the op's destination resolves under: the purge directory
-    for a ``'purge'`` ``dst_root``, else the library root (the default)."""
-    if op.params.get("dst_root") == "purge":
+    for a ``'purge'`` ``dst_root``, the quarantine directory for
+    ``'quarantine'`` (``None`` when unconfigured), else the library root
+    (the default)."""
+    dst_root = op.params.get("dst_root")
+    if dst_root == "purge":
         return ctx.purge_dir
+    if dst_root == "quarantine":
+        return ctx.quarantine_dir
     return ctx.root
 
 
@@ -90,22 +96,29 @@ def _planned(op: Operation, ctx: OpContext) -> Operation:
     # case-only rename shares the source's own path_key, so the collision
     # check must look past the row being moved.
     base = _dest_base(ctx, op)
+    if base is None:
+        # A quarantine op whose context has no configured quarantine
+        # directory fails before any disk action (the batch handler gates
+        # the same condition at the job level).
+        return _fail(ctx, op, "INTERNAL", mark_changed=False)
     try:
         dst_path = resolve_target(base, dst_rel)
     except InvalidPath:
-        # A purge target that escapes the purge directory is refused with the
-        # bad-target code, touching nothing; a library target still raises.
-        if op.params.get("dst_root") != "purge":
+        # A purge or quarantine target that escapes its directory is refused
+        # with the bad-target code, touching nothing; a library target still
+        # raises.
+        if op.params.get("dst_root") not in ("purge", "quarantine"):
             raise
         return _fail(ctx, op, "INVALID_INPUT", mark_changed=False)
     if _dst_taken(ctx, op, dst_rel):
         return _fail(ctx, op, "COLLISION", mark_changed=False)
     if ctx.fs.entry_exists(dst_path.parent, dst_path.name):
         return _fail(ctx, op, "COLLISION", mark_changed=False)
-    # Both walks bound at the destination base, not ``ctx.root`` (a purge
-    # target lives outside the library root, so the old bound would check
-    # the wrong device and create the missing purge directory); a missing
-    # base yields a non-existent ancestor, so the check is skipped then.
+    # Both walks bound at the destination base, not ``ctx.root`` (a purge or
+    # quarantine target lives outside the library root, so the old bound
+    # would check the wrong device and create the missing directory); a
+    # missing base yields a non-existent ancestor, so the check is skipped
+    # then.
     ancestor = _existing_ancestor(base, dst_path)
     if ancestor.exists() and not ctx.fs.same_device(src_path, ancestor):
         return _fail(ctx, op, "CROSS_DEVICE", mark_changed=False)
@@ -145,8 +158,9 @@ def _staged(op: Operation, ctx: OpContext) -> Operation:
 def _applied(op: Operation, ctx: OpContext) -> Operation:
     """Verify the destination, then commit the row update in one transaction.
 
-    A ``'purge'`` move parks the row instead of moving it (PLAN §6.9): gone
-    status, yielded path_key, the mirrored path in last_path, purged_at set.
+    A ``'purge'`` or ``'quarantine'`` move parks the row instead of moving it
+    (PLAN §6.9; plan C4): gone status, yielded path_key, the mirrored path in
+    last_path, purged_at set.
     """
     dst_rel: str = op.params["dst"]
     dst_path = _dest_base(ctx, op) / dst_rel
@@ -160,7 +174,7 @@ def _applied(op: Operation, ctx: OpContext) -> Operation:
     mtime_ns = st.st_mtime_ns
     expect_version = op.expect_row_version
     file_id = op.file_id
-    parked = op.params.get("dst_root") == "purge"
+    parked = op.params.get("dst_root") in ("purge", "quarantine")
 
     def update(conn: object) -> None:
         files_write.update_path(

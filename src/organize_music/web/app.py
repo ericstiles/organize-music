@@ -94,6 +94,7 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.state.mutations_enabled = config.mutations_enabled
     app.state.work_dir = config.work_dir
     app.state.purge_dir = config.purge_dir
+    app.state.quarantine_dir = config.quarantine
     app.state.state_dir = config.state_dir
     app.state.writer_lock = writer_lock
     # The context processor issues the per-session CSRF token into the

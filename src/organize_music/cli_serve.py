@@ -85,6 +85,7 @@ def _op_context(root: Path, config: Config, conn: sqlite3.Connection) -> OpConte
         oplog=OplogRepo(conn, mirror=make_mirror(config.work_dir, clock), clock=clock),
         conn=conn,
         clock=clock,
+        quarantine_dir=config.quarantine,
     )
 
 

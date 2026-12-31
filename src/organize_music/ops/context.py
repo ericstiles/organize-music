@@ -23,10 +23,13 @@ class OpContext:
     """The environment a move op executes in (PLAN §6.2).
 
     ``root`` is the library root; ``work_dir`` and ``purge_dir`` live on the
-    same device, outside the library; ``fs`` is the injectable filesystem
-    (real in production, :class:`FaultyFs`-wrapped in the crash matrix);
-    ``oplog`` is the transition-checked operation log; ``conn`` is the writer's
-    connection to ``library.db``; ``clock`` supplies UTC timestamps.
+    same device, outside the library; ``quarantine_dir`` is the configured
+    quarantine folder (an allowed second destination root, plan C4; ``None``
+    when unconfigured, which fails a quarantine op before any disk action);
+    ``fs`` is the injectable filesystem (real in production,
+    :class:`FaultyFs`-wrapped in the crash matrix); ``oplog`` is the
+    transition-checked operation log; ``conn`` is the writer's connection to
+    ``library.db``; ``clock`` supplies UTC timestamps.
     """
 
     root: Path
@@ -36,3 +39,4 @@ class OpContext:
     oplog: OplogRepo
     conn: sqlite3.Connection
     clock: Callable[[], str]
+    quarantine_dir: Path | None = None
