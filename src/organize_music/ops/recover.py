@@ -3,19 +3,23 @@
 At startup, before the worker accepts work, every operation in an ACTIVE
 state (``intent``, ``staged``, ``parked``, ``applied``) must be driven to a
 terminal one. :func:`recover_all` walks :meth:`OplogRepo.active_ops` and
-dispatches by kind: a ``move`` goes through :func:`recover_move`; any kind
-without a registered recovery (today: ``retag`` -- its recovery registers in
-phase 5) stops for a human in terminal ``needs_attention``. The outcome
-counts into a :class:`RecoveryReport`.
+dispatches by kind through :data:`_RECOVERIES`: a ``move`` goes through
+:func:`recover_move`, a ``retag`` through :func:`recover_retag` (P5-4).  The
+``operations`` schema admits exactly those two kinds today, so every admitted
+kind is registered; a kind without a registered recovery (a future kind
+before its recovery registers) stops for a human in terminal
+``needs_attention``. The outcome counts into a :class:`RecoveryReport`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from organize_music.ops.context import OpContext
 from organize_music.ops.oplog_repo import Operation
 from organize_music.ops.recover_move import recover_move
+from organize_music.ops.recover_retag import recover_retag
 
 
 @dataclass(frozen=True)
@@ -32,16 +36,24 @@ class RecoveryReport:
     needs_attention: tuple[int, ...]
 
 
+# One recovery per operation kind (PLAN §6.2/§6.3); a kind missing from this
+# table is handled by :func:`_no_recovery`, never dropped.
+_RECOVERIES: dict[str, Callable[[Operation, OpContext], Operation]] = {
+    "move": recover_move,
+    "retag": recover_retag,
+}
+
+
 def recover_all(ctx: OpContext) -> RecoveryReport:
     """Recover every active op, dispatching by kind, and return the report.
 
     Each active op is driven to a terminal state: moves through
-    :func:`recover_move`, any other kind straight to ``needs_attention``.
-    Under the current schema an active op can end only in ``committed``,
-    ``failed`` or ``needs_attention``; any other outcome is an unhandled
-    state-machine case and fails loudly rather than being silently dropped
-    from the report. A second pass over a fully recovered library sees no
-    active ops and is a no-op.
+    :func:`recover_move`, retags through :func:`recover_retag`, any other
+    kind straight to ``needs_attention``.  Under the current schema an active
+    op can end only in ``committed``, ``failed`` or ``needs_attention``; any
+    other outcome is an unhandled state-machine case and fails loudly rather
+    than being silently dropped from the report. A second pass over a fully
+    recovered library sees no active ops and is a no-op.
     """
     committed = 0
     failed = 0
@@ -64,18 +76,19 @@ def recover_all(ctx: OpContext) -> RecoveryReport:
 
 def _recover_one(ctx: OpContext, op: Operation) -> Operation:
     """Dispatch one active op to its terminal state, by kind."""
-    if op.kind == "move":
-        return recover_move(op, ctx)
-    return _no_recovery(ctx, op)
+    recovery = _RECOVERIES.get(op.kind)
+    if recovery is None:
+        return _no_recovery(ctx, op)
+    return recovery(op, ctx)
 
 
 def _no_recovery(ctx: OpContext, op: Operation) -> Operation:
-    """Terminal ``needs_attention`` for a kind this dispatcher cannot finish.
+    """Terminal ``needs_attention`` for a kind without a registered recovery.
 
-    A ``retag`` op (or any kind without a registered recovery) stops for a
-    human instead of being dropped: the ``retag`` recovery registers in
-    phase 5, and until then an active retag op is not safe to run or to undo
-    automatically.
+    Every kind the ``operations`` schema admits today is registered in
+    :data:`_RECOVERIES`; this guard covers a future kind before its recovery
+    registers, so a new kind can never be dropped silently or run by a
+    foreign recovery.
     """
     return ctx.oplog.transition(
         op.op_id,

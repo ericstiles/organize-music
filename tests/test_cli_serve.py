@@ -29,6 +29,7 @@ from organize_music.db.files_repo import FilesRepo
 from organize_music.models import FileRecord
 from organize_music.ops.move import plan_move_params
 from organize_music.ops.oplog_repo import OplogRepo
+from organize_music.ops.retag import plan_retag_params
 
 NOW = "2026-04-01T00:00:00Z"
 REL = "a/one.mp3"
@@ -99,6 +100,34 @@ class ServeEnv:
                 # Neither of the env's ops is a case-only rename, so the
                 # op_id hint (only used to build a case-only ``via``) is inert.
                 params=plan_move_params(REL, dst, op_id_hint="1"),
+            )
+            if state != "planned":
+                conn.execute("UPDATE operations SET state = ? WHERE op_id = ?", (state, op_id))
+            conn.commit()
+        finally:
+            conn.close()
+        return op_id
+
+    def add_retag_op(self, state: str = "planned") -> int:
+        """A batch and one retag op with real retag params (PLAN §6.3, P5-4)."""
+        conn = _open_conn(self.db)
+        try:
+            oplog = OplogRepo(conn, mirror=lambda record: None, clock=lambda: NOW)
+            op_id = oplog.add_op(
+                oplog.create_batch("edit", "retag", "{}"),
+                self.file_id,
+                unit_seq=0,
+                step_seq=0,
+                kind="retag",
+                expect=(REL, self.file_stat.st_size, self.file_stat.st_mtime_ns, 1),
+                params=plan_retag_params(
+                    op_id=1,
+                    path=REL,
+                    before={},
+                    after={"artist": "New Artist"},
+                    expect_audio_hash="0" * 64,
+                    parked=REL,
+                ),
             )
             if state != "planned":
                 conn.execute("UPDATE operations SET state = ? WHERE op_id = ?", (state, op_id))
@@ -213,8 +242,15 @@ def test_recover_commits_interrupted_move_and_prints_count(
 def test_recover_needs_attention_exits_1(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A retag op whose file no longer matches the op stops for a human: exit 1.
+
+    The retag recovery is registered now (P5-4); the needs-attention outcome
+    comes from the §6.3 table's mismatch row (the file changed on disk after
+    the op), not from a missing registration.
+    """
     env = ServeEnv(tmp_path)
-    op_id = env.add_op("retag", "a/one.mp3", state="applied")
+    op_id = env.add_retag_op(state="applied")
+    (env.root / REL).write_bytes(CONTENT + b"MODIFIED")  # the file changed after the op
     env.fake_mounted(monkeypatch)
 
     code = env.run("recover")

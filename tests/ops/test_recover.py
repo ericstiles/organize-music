@@ -2,12 +2,14 @@
 
 At startup, before the worker accepts work, every operation in an ACTIVE
 state must be driven to a terminal one.  ``recover_all`` walks
-``oplog.active_ops()`` and dispatches by kind: a ``move`` goes through
-``recover_move``; any kind without a registered recovery (today:
-``retag`` -- its recovery is registered in phase 5) stops for a human in
-``needs_attention``.  The ``RecoveryReport`` counts the ``committed`` and
-``failed`` outcomes and lists the op ids a human must look at; a second
-pass over a fully recovered library is a no-op.
+``oplog.active_ops()`` and dispatches by kind through ``_RECOVERIES``: a
+``move`` goes through ``recover_move``, a ``retag`` through
+``recover_retag`` (P5-4); a kind with no registered recovery stops for a
+human in ``needs_attention`` (both schema-admitted kinds are registered,
+so the fallback is exercised by emptying the registry).  The
+``RecoveryReport`` counts the ``committed`` and ``failed`` outcomes and
+lists the op ids a human must look at; a second pass over a fully
+recovered library is a no-op.
 """
 
 from __future__ import annotations
@@ -262,7 +264,19 @@ def test_planned_ops_are_untouched_and_report_is_zero(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("state", ["intent", "staged", "parked", "applied"])
-def test_unknown_kind_goes_to_needs_attention(tmp_path: Path, state: str) -> None:
+def test_unknown_kind_goes_to_needs_attention(
+    tmp_path: Path, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active op whose kind has no registered recovery stops for a human.
+
+    Both kinds the ``operations`` schema admits (``move``, ``retag``) are
+    now registered in ``_RECOVERIES`` (P5-4), so the ``_no_recovery``
+    fallback is exercised by emptying the registry: any active op then ends
+    in ``needs_attention`` while the planned sibling stays untouched.
+    """
+    import organize_music.ops.recover as recover_mod
+
+    monkeypatch.setattr(recover_mod, "_RECOVERIES", {})
     lib = Lib(tmp_path)
     lib.add_file("a/one.mp3", b"retag-bytes")
     op_move = lib.add_op("a/one.mp3", "a/new/one.mp3")  # stays planned: not active
@@ -293,8 +307,8 @@ def test_unexpected_terminal_outcome_fails_loudly(
     lib.set_op(op_a, "intent")
     monkeypatch.setattr(
         recover_mod,
-        "recover_move",
-        lambda op, ctx: dataclasses.replace(op, state="skipped"),
+        "_RECOVERIES",
+        {"move": lambda op, ctx: dataclasses.replace(op, state="skipped")},
     )
     with pytest.raises(RuntimeError, match="skipped"):
         recover_all(lib.ctx(RealFs()))
