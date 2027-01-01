@@ -26,9 +26,11 @@ from pathlib import Path
 import pytest
 
 import organize_music.ops.retag as retag_mod
+import organize_music.ops.unit_precheck as unit_precheck_mod
 from organize_music.audiohash import audio_hash
 from organize_music.db import migrate
 from organize_music.db.jobs_repo import JobsRepo
+from organize_music.errors import USER_MESSAGE, AppError, ErrorCode
 from organize_music.fsops.protocol import RealFs
 from organize_music.jobs.worker import JobContext
 from organize_music.ops.batch_runner import BatchResult, run_batch
@@ -288,3 +290,110 @@ def test_move_collision_after_committed_retag_marks_unit_partial(
     # And the first unit committed end to end.
     assert (ops[0]["state"], ops[1]["state"]) == ("committed", "committed")
     assert read_fields(env.root / "b/1.mp3")["artist"] == "New Artist 1"
+
+
+def test_unit_precondition_failure_before_any_change_is_failed_and_untouched(
+    tmp_path: Path, pinned: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A unit whose first step no longer matches its precondition is
+    ``failed`` with nothing touched: the unit's file and tags are
+    byte-identical afterwards and its ops are ``skipped`` (mau.16)."""
+    env = EditEnv(tmp_path)
+    # Keep the test hermetic: the free-space check is a separate concern
+    # (covered by the out-of-space test below and test_unit_precheck).
+    monkeypatch.setattr(unit_precheck_mod, "require_free", lambda path, needed, reserve=None: None)
+    path2 = env.root / "a/2.mp3"
+    original = path2.read_bytes()
+    st = path2.stat()
+    # Unit 1 (unit_seq 1) no longer matches the precondition its retag step
+    # captured: its bytes changed on disk (size and mtime both differ).
+    path2.write_bytes(original + b"changed-on-disk")
+    result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
+    assert result == BatchResult(succeeded=2, failed=1, skipped=0, partial=(), stopped_by=None)
+    b = env.batch()
+    assert (b["state"], b["total"], b["succeeded"], b["failed"], b["skipped"]) == (
+        "completed_with_errors",
+        3,
+        2,
+        1,
+        0,
+    )
+    ops = env.ops()
+    # Units 0 and 2 committed end to end.
+    assert (ops[0]["kind"], ops[0]["state"]) == ("retag", "committed")
+    assert (ops[1]["kind"], ops[1]["state"]) == ("move", "committed")
+    # Unit 1's ops are skipped (nothing was attempted) with no error code
+    # recorded: the unit failed at the precheck, not in a step.
+    assert (ops[2]["kind"], ops[2]["state"], ops[2]["error_code"]) == ("retag", "skipped", None)
+    assert (ops[3]["kind"], ops[3]["state"], ops[3]["error_code"]) == ("move", "skipped", None)
+    # The unit's file is byte-identical: the changed bytes remain, no tag
+    # write happened, nothing was parked, no temp copy was left, and the
+    # row is untouched.
+    assert path2.read_bytes() == original + b"changed-on-disk"
+    assert not (env.purge_dir / "a/2.mp3").exists()
+    assert list((env.work_dir / "tmp").rglob("*")) == []
+    row = env.conn.execute(
+        "SELECT size, mtime_ns, row_version, status FROM files WHERE path = ?",
+        ("a/2.mp3",),
+    ).fetchone()
+    assert (
+        int(row["size"]),
+        int(row["mtime_ns"]),
+        int(row["row_version"]),
+        row["status"],
+    ) == (st.st_size, st.st_mtime_ns, 1, "present")
+
+
+def test_out_of_space_before_unit_two_stops_batch_and_skips_rest(
+    tmp_path: Path, pinned: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The precheck's space check fails on the second unit: unit 1 commits,
+    unit 2 is ``failed`` with nothing touched, the batch stops with
+    OUT_OF_SPACE and the rest is skipped (mau.16)."""
+    env = EditEnv(tmp_path)
+    fixture_bytes = (FIXTURES / "silence.mp3").read_bytes()
+    precheck_calls: list[int] = []
+
+    def flaky(path: Path, needed: int, reserve: int | None = None) -> None:
+        precheck_calls.append(needed)
+        if len(precheck_calls) == 2:  # the precheck of the second unit
+            raise AppError(
+                code=ErrorCode.OUT_OF_SPACE,
+                message=USER_MESSAGE[ErrorCode.OUT_OF_SPACE],
+                detail="test: the disk is full",
+            )
+
+    monkeypatch.setattr(unit_precheck_mod, "require_free", flaky)
+    result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
+    assert result == BatchResult(
+        succeeded=1, failed=1, skipped=1, partial=(), stopped_by="OUT_OF_SPACE"
+    )
+    b = env.batch()
+    assert (b["state"], b["total"], b["succeeded"], b["failed"], b["skipped"]) == (
+        "stopped",
+        3,
+        1,
+        1,
+        1,
+    )
+    # Unit 0 committed; units 1 and 2 were never attempted.
+    assert [(op["kind"], op["state"]) for op in env.ops()] == [
+        ("retag", "committed"),
+        ("move", "committed"),
+        ("retag", "skipped"),
+        ("move", "skipped"),
+        ("retag", "skipped"),
+        ("move", "skipped"),
+    ]
+    # The space check ran once per attempted unit: the stopped batch never
+    # reaches the third unit's check.
+    assert len(precheck_calls) == 2
+    # Unit 0's file moved, re-tagged, and its original parked as usual.
+    assert read_fields(env.root / "b/1.mp3")["artist"] == "New Artist 1"
+    assert not (env.root / "a/1.mp3").exists()
+    # Units 1-2 are byte-identical to the untouched fixture: no tag write,
+    # nothing moved, nothing parked.
+    for i in (2, 3):
+        rel = f"a/{i}.mp3"
+        assert (env.root / rel).read_bytes() == fixture_bytes
+        assert not (env.purge_dir / rel).exists()

@@ -356,7 +356,10 @@ def test_one_collision_gives_completed_with_errors_and_4_committed(tmp_path: Pat
 
 def test_precondition_failure_records_the_unit_and_continues(tmp_path: Path) -> None:
     env = BatchEnv(tmp_path)
-    # The disk file changed after the op's precondition was captured.
+    # The disk file changed after the op's precondition was captured. The
+    # precheck (mau.16) catches it before the unit's first step: the op is
+    # skipped (not failed by the step's own recheck), the row is untouched,
+    # the unit counts failed, and the batch continues.
     (env.root / env.srcs[1]).write_bytes(b"tampered-and-longer-bytes")
     result = run_batch(env.batch_id, env.ctx(RealFs()), env.job_ctx())
     assert result == BatchResult(succeeded=4, failed=1, skipped=0, partial=(), stopped_by=None)
@@ -369,11 +372,13 @@ def test_precondition_failure_records_the_unit_and_continues(tmp_path: Path) -> 
         0,
     )
     ops = env.ops()
-    assert ops[1]["state"] == "failed"
-    assert ops[1]["error_code"] == "PRECONDITION_FAILED"
-    # The row was flipped to 'changed' by the move op.
-    row = env.conn.execute("SELECT status FROM files WHERE path = ?", (env.srcs[1],)).fetchone()
-    assert row["status"] == "changed"
+    assert ops[1]["state"] == "skipped"
+    assert ops[1]["error_code"] is None
+    # The row is untouched: the precheck writes nothing (no flip to 'changed').
+    row = env.conn.execute(
+        "SELECT status, row_version FROM files WHERE path = ?", (env.srcs[1],)
+    ).fetchone()
+    assert (row["status"], int(row["row_version"])) == ("present", 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -579,11 +584,13 @@ def test_exception_after_a_terminal_op_counts_the_ops_own_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = BatchEnv(tmp_path)
-    # Tamper unit 2's source so its move commits 'failed'/PRECONDITION_FAILED.
-    (env.root / env.srcs[1]).write_bytes(b"tampered-and-longer-bytes")
     real_run_move = step_dispatch.run_move
 
     def flaky_run_move(op: Operation, ctx: OpContext) -> Operation:
+        if op.unit_seq == 1:
+            # The change lands between the unit's precheck and the step's own
+            # recheck: the move commits 'failed'/PRECONDITION_FAILED.
+            (ctx.root / op.expect_path).write_bytes(b"tampered-and-longer-bytes")
         out = real_run_move(op, ctx)
         if op.unit_seq == 1:
             raise OSError(errno.EIO, "raised after the op committed")

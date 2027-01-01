@@ -33,6 +33,7 @@ from organize_music.ops.context import OpContext
 from organize_music.ops.dirs import kept_info_dir, kept_message
 from organize_music.ops.oplog_repo import Operation
 from organize_music.ops.step_dispatch import run_step
+from organize_music.ops.unit_precheck import precheck_unit
 
 __all__ = ["BatchResult", "run_batch"]
 
@@ -109,6 +110,20 @@ def run_batch(batch_id: int, opctx: OpContext, job: JobContext) -> BatchResult:
             skipped += 1
             job.report(index, total)
             continue
+        pre_code = precheck_unit(opctx, ops)
+        if pre_code is not None:
+            # PLAN §6.4: a unit that cannot start changes nothing -- its ops
+            # are skipped and the unit counts failed with nothing touched.
+            _skip_ops(opctx, ops)
+            failed += 1
+            job.report(index, total)
+            unit_stop = _stop_decision(pre_code, 0)
+            if unit_stop is None:
+                continue
+            stopped_by = unit_stop
+            skipped += total - index
+            _skip_ops(opctx, [op for _, rest in units[index:] for op in rest])
+            break
         committed = failed_steps = 0
         unit_stop: str | None = None
         for step, op in enumerate(ops):
