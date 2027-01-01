@@ -2,9 +2,9 @@
 
 Confirm enqueues a ``batch`` job carrying the draft id (the draft batch in
 ``state_dir/drafts.db``, in the job row's ``batch_id`` column). The handler
-re-checks every planned op's ``expect_row_version`` against ``library.db``:
-any mismatch -- or a missing ``files`` row -- fails the job with
-``PREVIEW_STALE`` and writes nothing, so the UI offers to re-preview. A
+re-checks each unit's first-step ``expect_row_version`` against
+``library.db``: any mismatch -- or a missing ``files`` row -- fails the job
+with ``PREVIEW_STALE`` and writes nothing, so the UI offers to re-preview. A
 fresh draft is consumed (deleted from ``drafts.db`` before the copy, so a
 crash in between loses the draft but changes nothing), its batch and
 planned ops are copied into ``library.db`` in one transaction in the
@@ -119,9 +119,20 @@ def _load_draft(dconn: sqlite3.Connection, draft_id: int) -> _Draft | None:
 
 
 def _stale_file_ids(conn: sqlite3.Connection, ops: list[sqlite3.Row]) -> list[int]:
-    """The file ids whose ``files`` row changed since the preview, or is gone."""
+    """The file ids whose ``files`` row changed since the preview, or is gone.
+
+    Only each unit's first step is checked: a later step's ``expect_*``
+    describes the state the earlier steps of the same unit produce (a move
+    after a retag expects the post-retag size, mtime and row version), so it
+    cannot signal preview staleness; the unit precheck and the step's own
+    runner recheck it before acting (``ops/unit_precheck.py``).
+    """
     stale: list[int] = []
+    checked: set[int] = set()
     for op in ops:
+        if op["unit_seq"] in checked:
+            continue
+        checked.add(op["unit_seq"])
         row = conn.execute(
             "SELECT row_version FROM files WHERE file_id = ?", (op["file_id"],)
         ).fetchone()
