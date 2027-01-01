@@ -170,3 +170,23 @@ def test_dupes_escapes_html_in_tag_values(tmp_path: Path) -> None:
     assert payload not in resp.text
     # ...but its escaped form does, so the value is still shown.
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in resp.text
+
+
+def test_dupes_page_shows_keeper_radios_and_action(tmp_path: Path) -> None:
+    # cpc.3: each group's members carry a keeper radio (one per member) with
+    # the D3 suggested keeper checked by default (a full tie here: both mp3s,
+    # no bitrate, equal size -> the smallest (path_key, file_id), x/a1.mp3),
+    # and a "Quarantine copies" action posts to /dupes/quarantine.
+    c = client_with(
+        tmp_path,
+        group_specs("hA", [("x/a1.mp3", 10_000_000), ("x/a2.mp3", 10_000_000)]),
+    )
+    resp = c.get("/dupes")
+    assert resp.status_code == 200
+    text = resp.text
+    assert text.count('name="keeper"') == 2  # one radio per member
+    # x/a1.mp3 is file_id 1 (inserted first) and the suggested keeper.
+    assert 'value="1" checked' in text
+    assert 'value="2" checked' not in text
+    assert "Quarantine copies" in text
+    assert 'action="/dupes/quarantine"' in text
