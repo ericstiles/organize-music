@@ -3,7 +3,9 @@
 {% block content %}
 {# Duplicates page (PLAN §9.3 screen 7, P3-6): 20 groups per page, biggest
    reclaimable first. The summary header covers ALL duplicate groups; the
-   groups below are only this page. No keeper choice or quarantine (Phase 9). #}
+   groups below are only this page. Per group: a keeper radio per member
+   (default the cpc.2 suggested keeper) and a "Quarantine copies" form that
+   posts to /dupes/quarantine (cpc.6: display only — the handler is slice 2). #}
 <section class="dupes">
   <h2>Duplicates</h2>
   <p class="summary">
@@ -17,28 +19,36 @@
       &middot; {{ group.total_size }} bytes
       &middot; {{ group.reclaimable }} reclaimable
     </h3>
-    <table>
-      <thead>
-        <tr>
-          <th>Path</th>
-          <th>Size</th>
-          <th>Bitrate</th>
-          <th>Artist</th>
-          <th>Title</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for m in group.members %}
-        <tr data-file-id="{{ m.file_id }}">
-          <td class="path"><a href="/files/{{ m.file_id }}">{{ m.path or m.last_path }}</a></td>
-          <td>{{ m.size }}</td>
-          <td>{{ bitrates.get(m.file_id) or "—" }}</td>
-          <td>{{ m.artist or "—" }}</td>
-          <td class="title">{{ m.title or "—" }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <form method="post" action="/dupes/quarantine" class="quarantine-form">
+      <input type="hidden" name="hash_kind" value="{{ group.hash_kind }}" />
+      <input type="hidden" name="audio_hash" value="{{ group.audio_hash }}" />
+      <table>
+        <thead>
+          <tr>
+            <th>Keep</th>
+            <th>Path</th>
+            <th>Size</th>
+            <th>Bitrate</th>
+            <th>Artist</th>
+            <th>Title</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for m in group.members %}
+          <tr data-file-id="{{ m.file_id }}">
+            <td class="keeper"><input type="radio" name="keeper" value="{{ m.file_id }}" {% if m.file_id == suggested_keepers.get((group.hash_kind, group.audio_hash)) %}checked{% endif %} /></td>
+            <td class="path"><a href="/files/{{ m.file_id }}">{{ m.path or m.last_path }}</a></td>
+            <td>{{ m.size }}</td>
+            <td>{{ bitrates.get(m.file_id) or "—" }}</td>
+            <td>{{ m.artist or "—" }}</td>
+            <td class="title">{{ m.title or "—" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <button type="submit" class="quarantine">Quarantine copies</button>
+      <p class="quarantine-note">{% if quarantine_dir %}Copies move to <code>{{ quarantine_dir }}</code>{% else %}No quarantine folder configured{% endif %}</p>
+    </form>
   </div>
   {% endfor %}
   {% else %}
