@@ -71,6 +71,12 @@ def write_fields(path: Path, ext: str, changes: Mapping[str, str | int | None]) 
     and ``ValueError`` when a key of ``changes`` is not in :data:`FIELD_MAP`;
     both are raised before the file is opened, so a rejected write leaves the
     file untouched.  A ``None`` value clears the field.
+
+    Plan C7: for mp3 the save passes ``v1=1`` explicitly, so an existing
+    ID3v1 block is updated but never added and a v1-free file gains none
+    (pinned against a mutagen default change, finding F-1 of the mau.2
+    review).  m4a's ``MP4Tags.save`` takes no ``v1`` kwarg, so the argument
+    is passed on the mp3 branch only.
     """
     ext_l = ext.lower()
     if ext_l not in SUPPORTED_EXTS:
@@ -81,7 +87,10 @@ def write_fields(path: Path, ext: str, changes: Mapping[str, str | int | None]) 
     mf = _open(path, ext_l)
     for field, value in changes.items():
         setattr(mf, FIELD_MAP[field], value)
-    mf.save()
+    if ext_l == "mp3":
+        mf.save(v1=1)  # plan C7: update existing ID3v1, never add one
+    else:
+        mf.save()
 
 
 def read_fields(path: Path) -> dict[str, str | int | None]:

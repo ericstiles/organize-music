@@ -23,8 +23,8 @@ draft it confirms it:
 
 A scratch-write or enqueue failure removes what was written and answers
 503. The answer is a 303 redirect to the jobs page, where the new job row
-shows its progress; the handler makes its own batch row (``'confirmed'``)
-when it runs, and the reservation row stays ``'discarded'``. Split from
+shows its progress; when it runs, the handler adopts the reservation row
+as the ``'confirmed'`` batch (organize_music-7wr). Split from
 :mod:`~organize_music.web.routes_rename` by the file-size limit.
 """
 
@@ -98,8 +98,8 @@ def _insert_reservation(
     """The library.db ``batches`` reservation row; return its ``batch_id``.
 
     Kind ``'rename'``, state ``'discarded'`` (both allowed by the 0001
-    CHECKs): only the target the job's foreign key needs. The handler makes
-    its own batch row when it runs.
+    CHECKs): only the target the job's foreign key needs. The handler
+    adopts it (state ``'confirmed'``) when it runs (organize_music-7wr).
     """
     cur = conn.execute(
         "INSERT INTO batches (kind, state, description, request_json, created_at) "
