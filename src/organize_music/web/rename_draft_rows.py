@@ -104,6 +104,7 @@ def write_rows(
     description: str,
     request_json: str,
     units: Sequence[Mapping[str, object]],
+    kind: str = KIND,
     now: str,
 ) -> None:
     """Write the scratch rows of a confirmed pattern draft, in one transaction.
@@ -111,8 +112,10 @@ def write_rows(
     ``dconn`` is the scratch database: the ``batches`` row with the explicit
     ``batch_id`` (the library reservation id the job carries) in the
     ``'draft'`` state, the operations rows of the units (``'planned'``),
-    then the consumed ``drafts`` row deleted. A failure rolls the whole
-    transaction back — the draft survives and the confirm can be retried.
+    then the consumed ``drafts`` row deleted. ``kind`` is the kind of the
+    scratch row (:data:`KIND`, 'rename', by default; the quarantine confirm
+    passes 'quarantine', cpc.8). A failure rolls the whole transaction back
+    — the draft survives and the confirm can be retried.
     """
     ops = rows_for(units)
     dconn.execute("BEGIN")
@@ -120,7 +123,7 @@ def write_rows(
         dconn.execute(
             "INSERT INTO batches (batch_id, kind, state, description, request_json, "
             "created_at) VALUES (?, ?, 'draft', ?, ?, ?)",
-            (batch_id, KIND, description, request_json, now),
+            (batch_id, kind, description, request_json, now),
         )
         if ops:
             dconn.executemany(
