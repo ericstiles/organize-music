@@ -23,12 +23,11 @@ touched, and a :data:`~organize_music.errors.STOPS_BATCH` code (such as
 
 from __future__ import annotations
 
-import os
-
 from organize_music.errors import AppError, ErrorCode
 from organize_music.fsops.space import require_free
 from organize_music.ops.context import OpContext
 from organize_music.ops.oplog_repo import Operation
+from organize_music.ops.preconditions import precondition_holds
 from organize_music.ops.retag import _precondition_holds
 
 __all__ = ["precheck_unit"]
@@ -65,21 +64,12 @@ def precheck_unit(opctx: OpContext, ops: list[Operation]) -> str | None:
 def _first_step_precondition(opctx: OpContext, op: Operation) -> bool:
     """The §6.2/§6.3 precondition the first step rechecks before it acts.
 
-    A retag step reuses the existing named check (``retag.
-    _precondition_holds``); move inlines the identical check in
-    ``move._planned`` (this slice may not edit move.py), so for a move op
-    the three comparisons -- the file at ``expect_path``, its size and
-    mtime, and the row's ``status``/``row_version`` -- run here.
+    Every step kind runs the shared check
+    (``preconditions.precondition_holds``): the file at ``expect_path``,
+    its size and mtime, and the row's ``status``/``row_version``.  A
+    retag step goes through ``retag._precondition_holds``, which
+    delegates to the same helper; a move op calls it directly.
     """
     if op.kind == "retag":
         return _precondition_holds(opctx, op)
-    try:
-        st = os.stat(opctx.root / op.expect_path)
-    except FileNotFoundError:
-        return False
-    if st.st_size != op.expect_size or st.st_mtime_ns != op.expect_mtime_ns:
-        return False
-    row = opctx.conn.execute(
-        "SELECT status, row_version FROM files WHERE file_id = ?", (op.file_id,)
-    ).fetchone()
-    return row is not None and row[0] == "present" and int(row[1]) == op.expect_row_version
+    return precondition_holds(opctx, op)

@@ -19,6 +19,7 @@ from organize_music.errors import AppError
 from organize_music.fsops.space import require_free
 from organize_music.ops.context import OpContext
 from organize_music.ops.oplog_repo import Operation
+from organize_music.ops.preconditions import precondition_holds
 from organize_music.ops.states import TERMINAL
 from organize_music.tag_reader import read_tags
 from organize_music.tags.writer import SUPPORTED_EXTS, read_fields, write_fields
@@ -102,16 +103,13 @@ def _planned(op: Operation, ctx: OpContext) -> Operation:
 
 
 def _precondition_holds(ctx: OpContext, op: Operation) -> bool:
-    """The file and the row still match the precondition the op captured."""
-    try:
-        st = os.stat(_locs(ctx, op)[0])
-    except FileNotFoundError:
-        return False
-    if st.st_size != op.expect_size or st.st_mtime_ns != op.expect_mtime_ns:
-        return False
-    sql = "SELECT status, row_version FROM files WHERE file_id = ?"
-    row = ctx.conn.execute(sql, (op.file_id,)).fetchone()
-    return row is not None and row[0] == "present" and int(row[1]) == op.expect_row_version
+    """The file and the row still match the precondition the op captured.
+
+    Thin delegation to the shared predicate (organize_music-ugp); the
+    name is kept for its callers (``_planned``, ``recover_retag``,
+    ``unit_precheck``).
+    """
+    return precondition_holds(ctx, op)
 
 
 def _intent(op: Operation, ctx: OpContext) -> Operation:

@@ -19,6 +19,7 @@ from organize_music.db import files_write
 from organize_music.ops.context import OpContext
 from organize_music.ops.dirs import cleanup_parents
 from organize_music.ops.oplog_repo import Operation
+from organize_music.ops.preconditions import precondition_holds
 from organize_music.ops.states import TERMINAL
 from organize_music.paths import InvalidPath, is_case_only, path_key, resolve_target
 
@@ -80,16 +81,7 @@ def _planned(op: Operation, ctx: OpContext) -> Operation:
     dst_rel: str = op.params["dst"]
 
     # Precondition: the source still matches what the op captured.
-    try:
-        st = os.stat(src_path)
-    except FileNotFoundError:
-        return _fail(ctx, op, "PRECONDITION_FAILED", mark_changed=True)
-    if st.st_size != op.expect_size or st.st_mtime_ns != op.expect_mtime_ns:
-        return _fail(ctx, op, "PRECONDITION_FAILED", mark_changed=True)
-    row = ctx.conn.execute(
-        "SELECT status, row_version FROM files WHERE file_id = ?", (op.file_id,)
-    ).fetchone()
-    if row is None or row[0] != "present" or int(row[1]) != op.expect_row_version:
+    if not precondition_holds(ctx, op):
         return _fail(ctx, op, "PRECONDITION_FAILED", mark_changed=True)
 
     # Destination: refuse symlinks/escapes, then confirm it is free. A
