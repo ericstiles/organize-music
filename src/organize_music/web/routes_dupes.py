@@ -29,6 +29,7 @@ from starlette.responses import HTMLResponse, Response
 
 from organize_music.db import dupes_query, likely_dupes_query
 from organize_music.db.connection import open_reader
+from organize_music.ops.plan_quarantine import QuarantineGroup, _keeper_of
 
 # PLAN §9.3: 20 duplicate groups per page.
 _PAGE_SIZE = 20
@@ -118,6 +119,8 @@ def dupes(
         "extra_copies": extra,
         "reclaim_gb": f"{reclaimable / _BYTES_PER_GB:.2f}",
         "bitrates": bitrates,
+        "suggested_keepers": _suggested_keepers(groups, bitrates),
+        "quarantine_dir": request.app.state.quarantine_dir,
         "likely_groups": likely.groups[:_PAGE_SIZE],
         "likely_paths": likely.paths,
         "likely_count": likely.group_count,
@@ -145,6 +148,18 @@ def _member_bitrates(
         for row in rows:
             if row["bitrate_kbps"] is not None:
                 out[int(row["file_id"])] = int(row["bitrate_kbps"])
+    return out
+
+
+def _suggested_keepers(
+    groups: list[dupes_query.DupGroup], bitrates: dict[int, int]
+) -> dict[tuple[str, str], int | None]:
+    """``(hash_kind, audio_hash)`` -> the D3 suggested keeper ``file_id`` (cpc.2).
+    ``QuarantineGroup`` mirrors ``DupGroup``, so ``vars()`` retypes it in place."""
+    out: dict[tuple[str, str], int | None] = {}
+    for group in groups:
+        keeper = _keeper_of(QuarantineGroup(**vars(group)), None, bitrates)
+        out[(group.hash_kind, group.audio_hash)] = keeper.file_id if keeper else None
     return out
 
 
