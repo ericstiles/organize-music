@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Edit field{% endblock %}
+{% block content %}
+{# Edit field (PLAN §9.3 screen 4): a field <select> built from EDITABLE, a
+   value input, and an "also re-apply pattern" checkbox checked by default
+   showing the current pattern template. Posts to /batches/edit/preview (the
+   POST route arrives in slice 2, organize_music-mau.19) with a hidden
+   snapshot_id. #}
+<section class="edit">
+  <h2>Edit field</h2>
+  {% if error %}
+  <div class="error" data-code="{{ error.code }}">
+    <strong>{{ error.code }}</strong>: {{ error.message }}
+  </div>
+  {% endif %}
+  <form method="post" action="/batches/edit/preview">
+    <input type="hidden" name="snapshot_id" value="{{ snapshot_id }}" />
+    <label for="field">Field</label>
+    <select id="field" name="field">
+      {% for name in fields %}
+      <option value="{{ name }}">{{ name }}</option>
+      {% endfor %}
+    </select>
+    <label for="value">New value</label>
+    <input id="value" name="value" value="{{ value }}" maxlength="255" />
+    <label>
+      <input type="checkbox" id="reapply_pattern" name="reapply_pattern" value="1"
+        {{ "checked" if reapply_pattern }} />
+      Also re-apply pattern
+    </label>
+    <p class="pattern">Current pattern: <code>{{ template }}</code></p>
+    <button type="submit">Preview</button>
+  </form>
+</section>
+{% endblock %}
