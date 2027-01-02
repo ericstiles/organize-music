@@ -1,14 +1,8 @@
 """The edit draft: the request, the planner inputs and the scratch row.
 
-Slice 2 of 3 of the edit screen (organize_music-mau.19, PLAN §9.3 screen 4):
-the preview route (:mod:`~organize_music.web.edit_preview`) validates the
-form (:class:`EditForm`), plans the snapshot's rows with the pure planner
-(:func:`~organize_music.ops.plan_edit.plan_edit`) and saves the units as
-one row of the scratch ``drafts`` table in ``state_dir/drafts.db`` — kind
-``'edit'``, never ``library.db`` (PLAN §6.4) — with :func:`save_draft`.
-This module also computes the planner's collision inputs: :func:`taken_keys`
-(the taken exFAT keys: the database keys plus a disk listing of the re-path
-destinations, C5) and :func:`purge_keys` (the purge folder's keys, §6.9).
+The preview route (edit_preview) validates :class:`EditForm`, plans the rows
+with the pure planner (``ops.plan_edit``) and saves them as one ``drafts``
+row (kind ``'edit'``, never ``library.db``); plus :func:`taken_keys` and :func:`purge_keys` (§6.9).
 """
 
 from __future__ import annotations
@@ -24,27 +18,25 @@ from pydantic import BaseModel, Field
 
 from organize_music import naming_vocab
 from organize_music.db.track_rows import TrackRow
-from organize_music.models import MISSING, Field as MField, Source
+from organize_music.models import MISSING, Source
+from organize_music.models import Field as MField
 from organize_music.ops.plan_edit import RETAG
 from organize_music.ops.plan_types import PlannedUnit
 from organize_music.paths import path_key
 
-# The scratch ``drafts``-table kind of an edit preview (the library and
-# scratch ``batches`` kind CHECKs already include 'edit').
+# The scratch ``drafts`` kind of an edit preview.
 KIND = "edit"
 
-# The integer fields the planner takes as ints (its ``_INT_FIELDS``); an
-# empty form value for one of them means "clear the field" (None).
+# The integer fields the planner takes as ints; an empty form value for one
+# of them means "clear the field" (None).
 _INT_FIELDS = frozenset({"track_number", "disc_number", "year"})
 
 
 class EditForm(BaseModel):
-    """The validated ``POST /batches/edit/preview`` form (slice 1's edit.html).
-
-    ``snapshot_id`` is the selection snapshot (a uuid4 hex string); ``field``
-    the editable field (one of ``ops.plan_edit.EDITABLE``); ``value`` the new
-    value as the form sent it (a string; :func:`coerce_value` turns it into
-    the planner's value). A structural failure (empty fields) is a 422.
+    """The validated ``POST /batches/edit/preview`` form (slice 1):
+    ``snapshot_id`` (uuid4 hex), ``field`` (one of ``ops.plan_edit.EDITABLE``),
+    ``value`` the new value as sent (a string; :func:`coerce_value` adapts it);
+    empty required fields are a 422.
     """
 
     snapshot_id: str = Field(min_length=1)
@@ -53,12 +45,9 @@ class EditForm(BaseModel):
 
 
 def coerce_value(field: str, raw: str) -> str | int | None:
-    """The form's value string as the planner's value (raises ``ValueError``).
-
-    Integer fields: an empty value clears the field (``None``, always valid
-    to the planner); a non-empty value must parse as an integer (the planner
-    re-checks the range). Text fields pass through as strings (the planner
-    re-checks the 255-char limit and control characters).
+    """The form's value string as the planner's value (raises ``ValueError``);
+    empty for an integer field clears it (``None``), non-empty must parse as
+    an integer; text fields pass through (the planner re-checks).
     """
     if field not in _INT_FIELDS:
         return raw
@@ -68,32 +57,6 @@ def coerce_value(field: str, raw: str) -> str | int | None:
         return int(raw)
     except ValueError as exc:
         raise ValueError(f"{field} must be an integer, got {raw!r}") from exc
-
-
-def _repath_dest(
-    row: TrackRow, field: str, value: str | int | None, template: str | None,
-    multi: frozenset[tuple[str, str]],
-) -> str | None:
-    """The row's re-path destination (None when the row does not move).
-
-    Mirrors the planner's decision (``ops/plan_edit``): a row re-paths only
-    when it is already organised (the template renders to its current path)
-    and the pattern renders with the edited value; a render failure (an
-    ``invalid`` unit) leaves the row where it is, and an edit the pattern
-    does not change the rendered path for makes no move either.
-    """
-    if template is None or row.path is None:
-        return None
-    try:
-        if naming_vocab.render_path(template, row.track, row.path, multi) != row.path:
-            return None
-        edited = MISSING if value is None else MField(value=value, source=Source.TAG)
-        dest = naming_vocab.render_path(
-            template, replace(row.track, **{field: edited}), row.path, multi
-        )
-    except naming_vocab.InvalidTemplate:
-        return None
-    return None if dest == row.path else dest
 
 
 def _list_folder(keys: set[str], root: Path, folder: str) -> None:
@@ -115,23 +78,34 @@ def taken_keys(
     template: str | None,
     multi: frozenset[tuple[str, str]],
 ) -> set[str]:
-    """The taken exFAT collision keys (C5): every ``files`` key plus a disk
-    listing of the re-path destinations' folders. The database keys cover
-    every recorded file; the listing adds files the library does not know
-    about. Only the plain pre-C5 destinations are listed.
+    """The taken exFAT collision keys (C5): every ``files`` key plus, when a
+    re-path is planned, a disk listing of the destination's folder (adding
+    files the library does not know about; the plain pre-C5 destinations).
+    A row re-paths only when already organised (the template renders to its
+    current path) and the pattern renders differently with the edited value
+    (mirrors ``ops/plan_edit``); a render failure leaves it out.
     """
     keys = {key for (key,) in conn.execute("SELECT path_key FROM files WHERE path_key IS NOT NULL")}
     for row in rows:
-        dest = _repath_dest(row, field, value, template, multi)
-        if dest:
+        if template is None or row.path is None:
+            continue
+        try:
+            if naming_vocab.render_path(template, row.track, row.path, multi) != row.path:
+                continue
+            edited = MISSING if value is None else MField(value=value, source=Source.TAG)
+            dest = naming_vocab.render_path(
+                template, replace(row.track, **{field: edited}), row.path, multi
+            )
+        except naming_vocab.InvalidTemplate:
+            continue
+        if dest != row.path:
             _list_folder(keys, root, dest.rpartition("/")[0])
     return keys
 
 
 def purge_keys(purge_dir: Path) -> set[str]:
     """The purge folder's exFAT keys (§6.9, C5): the parked originals mirror
-    the library paths under it, and the planner resolves the ``-copy-N``
-    parked names against this set. The folder is read, never created."""
+    the library paths under it. The folder is read, never created."""
     keys: set[str] = set()
     if not purge_dir.is_dir():
         return keys
@@ -142,17 +116,15 @@ def purge_keys(purge_dir: Path) -> set[str]:
 
 
 def unit_display(row: TrackRow, unit: PlannedUnit, field: str) -> dict[str, object]:
-    """One unit's preview-page display values (the tag and path columns).
-
-    ``old`` is the row's current value of ``field`` as a display string
-    (empty when absent); ``new`` is the planned value, or None (no planned
-    value — an ``unsupported`` row), ``old`` echoed for ``unchanged`` rows.
+    """One unit's preview-page display values (the tag and path columns):
+    ``old`` the row's current value of ``field`` as a display string (empty
+    when absent), ``new`` the planned value (None for an ``unsupported``
+    row) or ``old`` echoed for ``unchanged`` rows.
     """
     retag = next((step for step in unit.steps if step.kind == RETAG), None)
     old_value = getattr(row.track, field).value
     if retag is not None:
-        after = retag.params["after"]
-        new_value = after[field] if field in after else None
+        new_value = retag.params["after"].get(field)
     elif unit.status == "unchanged":
         new_value = old_value
     else:
@@ -206,11 +178,9 @@ def save_draft(
     now: str,
 ) -> str:
     """Save the preview's units as one ``drafts`` row; return the draft id.
-
-    ``dconn`` is the scratch database: one INSERT with a fresh ``uuid4`` hex
-    ``draft_id``, kind ``'edit'``, ``request_json`` (the validated request
-    plus the description; the table has no column for it) and ``units_json``.
-    A failure rolls the transaction back.
+    One INSERT with a fresh ``uuid4`` hex ``draft_id``, kind ``'edit'``,
+    ``request_json`` (the validated request plus the description) and
+    ``units_json``; a failure rolls the transaction back.
     """
     draft_id = uuid.uuid4().hex
     request_json = json.dumps({**request, "description": description})
