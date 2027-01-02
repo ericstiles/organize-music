@@ -33,6 +33,7 @@ from organize_music.scan.scan_job import scan_handler
 from organize_music.web import (
     auth,
     csrf,
+    edit_preview,
     hosts,
     quarantine_preview,
     routes_dupes,
@@ -125,6 +126,7 @@ def create_app(config: Config, writer_lock: WriterLock | None = None) -> FastAPI
     app.include_router(routes_dupes.router, dependencies=protected)
     app.include_router(quarantine_preview.router, dependencies=protected)
     app.include_router(routes_edit.router, dependencies=protected)
+    app.include_router(edit_preview.router, dependencies=protected)
     app.include_router(routes_jobs.router, dependencies=protected)
     app.include_router(routes_rename.router, dependencies=protected)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")

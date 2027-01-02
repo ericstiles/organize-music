@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Edit preview{% endblock %}
+{% block content %}
+{# Edit preview (PLAN §9.3 screen 4, organize_music-mau.19): one row per unit
+   (current value → new value, current path → new path, the status badge)
+   and the confirm form (slice 3, organize_music-mau.20). #}
+<section class="edit">
+  <h2>Edit field</h2>
+  <p class="description">{{ description }}</p>
+  <p class="counts">
+    {% for status, n in counts.items() if n %}<span class="count count-{{ status }}">{{ status }}: {{ n }}</span>{% if not loop.last %} &middot; {% endif %}{% endfor %}
+  </p>
+  <table class="units">
+    {% for unit in units %}
+    <tr class="row row-{{ unit.status }}">
+      <td class="value">{{ unit.old }} &rarr; {% if unit.new is none %}(none){% else %}{{ unit.new }}{% endif %}</td>
+      <td class="path">{{ unit.current }} &rarr; {{ unit.proposed if unit.proposed else "(none)" }}</td>
+      <td><span class="badge badge-{{ unit.status }}">{{ unit.status }}</span></td>
+      <td class="message">{{ unit.message }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <form method="post" action="/batches/drafts/{{ draft_id }}/confirm">
+    <button type="submit">Confirm</button>
+  </form>
+</section>
+{% endblock %}
