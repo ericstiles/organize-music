@@ -138,3 +138,16 @@ def test_dupes_page_shows_keeper_radios_and_action(tmp_path: Path) -> None:
         assert name in text
     assert 'href="/files/1"' in text
     assert "Page 1 of 1" in text
+
+
+def test_quarantine_form_includes_csrf_field(tmp_path: Path) -> None:
+    """The "Quarantine copies" form carries the repo-standard hidden
+    ``csrf_token`` field (PLAN §9.4, P2-10), so its POST to
+    ``/dupes/quarantine`` will pass the CSRF check once the handler is
+    implemented (review of PR #219)."""
+    env = Env(tmp_path)
+    resp = env.client.get("/dupes")
+    assert resp.status_code == 200
+    match = re.search(r'<form[^>]*class="quarantine-form">.*?</form>', resp.text, re.S)
+    assert match is not None
+    assert 'name="csrf_token"' in match.group(0)
