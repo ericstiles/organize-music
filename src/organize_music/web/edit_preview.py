@@ -1,19 +1,14 @@
 """The edit-field preview: ``POST /batches/edit/preview`` (PLAN §9.3, P5-7).
 
-Slice 2 of 3 of the edit screen (organize_music-mau, splits organize_music-
-mau.12 which timed out): the owner posts the edit form (slice 1,
-organize_music-mau.18, ``GET /edit``) — a field, a new value and the "also
-re-apply pattern" checkbox, for a selection snapshot — to this route. It
-validates the form (a failure re-renders the form with 422
-``INVALID_INPUT``), plans the snapshot's rows with the pure planner
-(:func:`organize_music.ops.plan_edit.plan_edit`), saves the units as a
+Slice 2 of 3 of the edit screen (organize_music-mau.19): the owner posts the
+slice 1 form (``GET /edit``, organize_music-mau.18) — a field, a new value,
+the "also re-apply pattern" checkbox — for a selection snapshot. The route
+validates (a failure re-renders the form with 422 ``INVALID_INPUT``), plans
+the rows with the pure planner (``ops.plan_edit``), saves the units as a
 draft (kind ``'edit'``, never ``library.db``, PLAN §6.4) and renders
-``edit_preview.html``: per unit the current value to the new value, the
-current path to the new path, and a status badge (``ok``, ``unchanged``,
-``unsupported``, ``renamed_copy``). The preview changes nothing on disk or
-in the library database: the only write is the one scratch draft row. The
-confirm form posts to ``/batches/drafts/{draft_id}/confirm`` (slice 3,
-organize_music-mau.20).
+``edit_preview.html`` (per unit current→new value, current→new path, a
+status badge); the only write is the one scratch draft row. The confirm
+form posts to ``/batches/drafts/{draft_id}/confirm`` (slice 3, mau.20).
 """
 
 from __future__ import annotations
@@ -28,12 +23,12 @@ from pydantic import ValidationError
 
 from organize_music.db import drafts_db, selections
 from organize_music.db.connection import open_reader
-from organize_music.db.track_rows import TrackRow
 from organize_music.jobs import utcnow
 from organize_music.naming_vocab import DEFAULT_TEMPLATE
 from organize_music.ops.plan_edit import EDITABLE, plan_edit
-from organize_music.ops.plan_types import UNIT_STATUSES, PlannedUnit
-from organize_music.web import edit_draft, rename_preview_inputs as inputs
+from organize_music.ops.plan_types import UNIT_STATUSES
+from organize_music.web import edit_draft
+from organize_music.web import rename_preview_inputs as inputs
 
 router = APIRouter()
 
@@ -49,9 +44,8 @@ _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 def _open(request: Request) -> sqlite3.Connection | None:
     """A read-only connection to library.db (None if unusable; logged, plan
-    §8). The async handler opens it in the body, not as a dependency: it
-    runs in the event loop thread, and a sqlite connection may only be used
-    from the thread that opened it.
+    §8): opened in the body, not as a dependency, since a sqlite connection
+    may only be used from the thread that opened it (the event loop thread).
     """
     db_path = request.app.state.db_path
     conn: sqlite3.Connection | None = None
@@ -74,19 +68,12 @@ def _not_initialised(request: Request) -> HTMLResponse:
     return template.TemplateResponse(request, "not_initialised.html", status_code=503)
 
 
-def _form_page(
-    request: Request,
-    snapshot_id: str,
-    field: str,
-    value: str,
-    reapply: bool,
-    message: str,
-) -> Response:
+def _form_page(request: Request, raw: dict[str, str], reapply: bool, message: str) -> Response:
     """Re-render the slice 1 form (edit.html), pre-filled, with a 422 error."""
     context = {
-        "snapshot_id": snapshot_id,
+        "snapshot_id": raw["snapshot_id"],
         "fields": list(EDITABLE),
-        "value": value,
+        "value": raw["value"],
         "reapply_pattern": reapply,
         "template": DEFAULT_TEMPLATE,
         "error": {"code": _INVALID, "message": message},
@@ -107,29 +94,21 @@ def _snapshot_problem(dconn: sqlite3.Connection, snapshot_id: str) -> str | None
     return None
 
 
-def _counts(units: list[PlannedUnit]) -> dict[str, int]:
-    """Every unit status mapped to how many units have it (zero included)."""
-    counts = {status: 0 for status in sorted(UNIT_STATUSES)}
-    for unit in units:
-        counts[unit.status] += 1
-    return counts
-
-
 def _preview_page(
-    request: Request, draft_id: str, description: str, rows: list[TrackRow],
-    units: list[PlannedUnit], field: str,
+    request: Request,
+    draft_id: str,
+    description: str,
+    display: list[dict[str, object]],
+    counts: dict[str, int],
 ) -> Response:
-    """Render ``edit_preview.html`` for the saved draft (PLAN §9.3 screen 4).
-
-    ``plan_edit`` returns one unit per row in input order, so the display
-    rows pair with the planned units positionally.
+    """Render ``edit_preview.html`` for the saved draft (PLAN §9.3 screen 4):
+    ``display`` holds one entry per planned unit, in input order.
     """
-    display = [edit_draft.unit_display(row, unit, field) for row, unit in zip(rows, units, strict=True)]
     context = {
         "draft_id": draft_id,
         "description": description,
         "units": display,
-        "counts": _counts(units),
+        "counts": counts,
     }
     return request.app.state.templates.TemplateResponse(request, "edit_preview.html", context)
 
@@ -139,12 +118,11 @@ async def edit_preview(request: Request) -> Response:
     """``POST /batches/edit/preview``: validate, plan, save and render.
 
     The CSRF check runs in the middleware (P2-10); a missing or schema-less
-    database is the 503 "run the scan first" page, never a 500. A structural
-    form failure, a snapshot problem, a value the planner rejects, or a
-    planner ``ValueError`` re-renders the form with 422 ``INVALID_INPUT``
-    (no draft written). Otherwise the snapshot's rows are planned, saved as
-    one ``drafts`` row (``library.db`` is never written) and the preview
-    page is rendered.
+    database is the 503 "run the scan first" page, never a 500. A form,
+    snapshot or planner failure re-renders the form with 422
+    ``INVALID_INPUT`` (no draft written); otherwise the rows are planned,
+    saved as one ``drafts`` row (``library.db`` is never written) and the
+    preview is rendered.
     """
     conn = _open(request)
     if conn is None:
@@ -156,10 +134,7 @@ async def edit_preview(request: Request) -> Response:
         try:
             req = edit_draft.EditForm.model_validate(raw)
         except ValidationError:
-            return _form_page(
-                request, raw["snapshot_id"], raw["field"], raw["value"], reapply,
-                "snapshot_id, field and value are required",
-            )
+            return _form_page(request, raw, reapply, "snapshot_id, field and value are required")
         dconn = drafts_db.open_drafts(request.app.state.state_dir / drafts_db.NAME)
         try:
             problem = _snapshot_problem(dconn, req.snapshot_id)
@@ -170,12 +145,14 @@ async def edit_preview(request: Request) -> Response:
                 except ValueError as exc:
                     problem = str(exc)
             if problem is not None:
-                return _form_page(request, req.snapshot_id, req.field, req.value, reapply, problem)
+                return _form_page(request, raw, reapply, problem)
             template = DEFAULT_TEMPLATE if reapply else None
             rows = inputs.load_track_rows(conn, selections.ids(dconn, req.snapshot_id))
             if not rows:
                 return _form_page(
-                    request, req.snapshot_id, req.field, req.value, reapply,
+                    request,
+                    raw,
+                    reapply,
                     f"snapshot {req.snapshot_id} has no files in the library: it may have expired",
                 )
             state = request.app.state
@@ -187,7 +164,7 @@ async def edit_preview(request: Request) -> Response:
             try:
                 units = plan_edit(rows, req.field, value, template, taken, purge, multi)
             except ValueError as exc:
-                return _form_page(request, req.snapshot_id, req.field, req.value, reapply, str(exc))
+                return _form_page(request, raw, reapply, str(exc))
             description = edit_draft.edit_description(req.field, value, len(rows))
             draft_id = edit_draft.save_draft(
                 dconn,
@@ -205,6 +182,13 @@ async def edit_preview(request: Request) -> Response:
             )
         finally:
             dconn.close()
-        return _preview_page(request, draft_id, description, rows, units, req.field)
+        display = [
+            edit_draft.unit_display(row, unit, req.field)
+            for row, unit in zip(rows, units, strict=True)
+        ]
+        counts = {status: 0 for status in sorted(UNIT_STATUSES)}
+        for unit in units:
+            counts[unit.status] += 1
+        return _preview_page(request, draft_id, description, display, counts)
     finally:
         conn.close()
