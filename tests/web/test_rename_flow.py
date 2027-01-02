@@ -304,14 +304,13 @@ def test_preview_confirm_worker_moves_the_files_and_the_cover(tmp_path: Path) ->
         assert row["status"] == "present"
         assert row["row_version"] == 2
     # The draft was consumed (by the confirm), the scratch batch by the
-    # handler; the reservation row stays 'discarded'.
+    # handler; the reservation row was adopted by the handler
+    # (organize_music-7wr): one batches row, completed with three successes.
     assert env.draft_row(draft_id) is None
     assert env.scratch_batch(batch_id) is None
-    assert env.lib_batch(batch_id)["state"] == "discarded"
-    # The handler ran its own batch row: completed with three successes.
-    handler_batches = [b for b in env.all_lib_batches() if b["batch_id"] != batch_id]
-    assert len(handler_batches) == 1
-    handler = handler_batches[0]
+    assert len(env.all_lib_batches()) == 1  # no phantom second row
+    handler = env.all_lib_batches()[0]
+    assert handler["batch_id"] == batch_id
     assert (handler["state"], handler["succeeded"], handler["failed"], handler["skipped"]) == (
         "completed",
         3,

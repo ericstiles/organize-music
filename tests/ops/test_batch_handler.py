@@ -322,6 +322,97 @@ def test_cancelled_batch_cancels_the_job(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# reservation row adoption (organize_music-7wr)
+# --------------------------------------------------------------------------- #
+
+
+def test_copy_batch_adopts_reserved_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library ``batches`` row with the draft's id (the confirm's
+    reservation, state ``'discarded'``) is adopted: after the handler runs
+    there is exactly one ``batches`` row with that id, its state has moved
+    on from ``'discarded'``, and the operations carry that id."""
+    env = HandlerEnv(tmp_path)
+    env.conn.execute(
+        "INSERT INTO batches (batch_id, kind, state, description, request_json, "
+        "created_at) VALUES (?, 'rename', 'discarded', 'rename by pattern', '{}', ?)",
+        (env.draft_id, NOW),
+    )
+    env.conn.commit()
+    calls: list[int] = []
+
+    def fake_run_batch(batch_id: int, opctx: object, job: JobContext) -> BatchResult:
+        calls.append(batch_id)
+        return BatchResult(5, 0, 0, (), None)
+
+    monkeypatch.setattr(batch_handler, "run_batch", fake_run_batch)
+    result = handler(env.job_ctx(), env.config())
+    assert result.state == "succeeded"
+    assert calls == [env.draft_id]  # the runner got the reservation id
+    rows = env.conn.execute("SELECT * FROM batches WHERE batch_id = ?", (env.draft_id,)).fetchall()
+    assert len(rows) == 1  # no second row was inserted
+    assert rows[0]["state"] == "confirmed"  # moved on from 'discarded'
+    assert [op["batch_id"] for op in env.library_ops()] == [env.draft_id] * 5
+    assert result.result is not None and result.result["batch_id"] == env.draft_id
+
+
+def test_copy_batch_inserts_when_no_reserved_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No pre-existing row with the draft's id: the copy inserts a new
+    ``'confirmed'`` batch row (the behaviour of a batch job created by
+    another path, unchanged)."""
+    env = HandlerEnv(tmp_path)
+    calls: list[int] = []
+
+    def fake_run_batch(batch_id: int, opctx: object, job: JobContext) -> BatchResult:
+        calls.append(batch_id)
+        return BatchResult(5, 0, 0, (), None)
+
+    monkeypatch.setattr(batch_handler, "run_batch", fake_run_batch)
+    result = handler(env.job_ctx(), env.config())
+    assert result.state == "succeeded"
+    b = env.library_batch()
+    assert b is not None
+    assert (b["kind"], b["state"]) == ("rename", "confirmed")
+    assert [op["batch_id"] for op in env.library_ops()] == [b["batch_id"]] * 5
+    assert calls == [b["batch_id"]]
+    assert result.result is not None and result.result["batch_id"] == b["batch_id"]
+
+
+def test_copy_refuses_a_reserved_row_already_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row with the draft's id already ``'confirmed'`` (a retried job) is
+    not re-adopted: the copy fails with a clear message, the row is
+    untouched, no operations are written, and the batch never runs."""
+    env = HandlerEnv(tmp_path)
+    env.conn.execute(
+        "INSERT INTO batches (batch_id, kind, state, description, request_json, "
+        "created_at, confirmed_at) "
+        "VALUES (?, 'rename', 'confirmed', 'rename by pattern', '{}', ?, ?)",
+        (env.draft_id, NOW, NOW),
+    )
+    env.conn.commit()
+    calls: list[int] = []
+
+    def fake_run_batch(batch_id: int, opctx: object, job: JobContext) -> BatchResult:
+        calls.append(batch_id)
+        return BatchResult(0, 0, 0, (), None)
+
+    monkeypatch.setattr(batch_handler, "run_batch", fake_run_batch)
+    result = handler(env.job_ctx(), env.config())
+    assert result.state == "failed"
+    assert result.error is not None
+    assert result.error[0] == "INTERNAL"
+    assert "confirmed" in result.error[1]  # the message names the state
+    assert calls == []  # the batch never ran
+    rows = env.conn.execute("SELECT * FROM batches WHERE batch_id = ?", (env.draft_id,)).fetchall()
+    assert len(rows) == 1 and rows[0]["state"] == "confirmed"  # untouched
+    assert env.library_ops() == []  # no half-copied operations
+    assert env.draft_row() is None  # consumed before the copy, as on any crash
+
+
+# --------------------------------------------------------------------------- #
 # guards: missing draft, missing draft id, unmounted library
 # --------------------------------------------------------------------------- #
 

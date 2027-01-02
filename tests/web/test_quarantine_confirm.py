@@ -302,12 +302,14 @@ def test_confirm_then_worker_quarantines_copies(tmp_path: Path) -> None:
     keeper_row = env.files_row(env.flac)
     assert (keeper_row["status"], keeper_row["path"]) == ("present", env.flac_rel)
     # The draft was consumed, the scratch batch with it; the reservation row
-    # stays 'discarded', and the handler ran its own batch row: completed.
+    # was adopted by the handler (organize_music-7wr): one batches row,
+    # completed.
     assert env.draft_row(draft_id) is None
     assert env.scratch_batch(batch_id) is None
-    assert env.lib_batch(batch_id)["state"] == "discarded"
-    handler = [b for b in env.all_lib_batches() if b["batch_id"] != batch_id][0]
-    assert (handler["kind"], handler["state"]) == ("quarantine", "completed")
+    assert len(env.all_lib_batches()) == 1  # no phantom second row
+    handler = env.all_lib_batches()[0]
+    assert (handler["batch_id"], handler["kind"]) == (batch_id, "quarantine")
+    assert handler["state"] == "completed"
     # The group has left the Duplicates page (the de-dup is visible).
     page = env.client.get("/dupes")
     assert page.status_code == 200
