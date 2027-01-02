@@ -22,6 +22,7 @@
     <form method="post" action="/dupes/quarantine" class="quarantine-form">
       <input type="hidden" name="hash_kind" value="{{ group.hash_kind }}" />
       <input type="hidden" name="audio_hash" value="{{ group.audio_hash }}" />
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <table>
         <thead>
           <tr>
