@@ -5,7 +5,10 @@
 for the draft it saved). The route is CSRF-checked by the middleware (PLAN
 §9.4), requires ``config.mutations_enabled`` (false answers 403
 ``MUTATIONS_DISABLED``), and answers 404 for a draft the scratch database
-does not hold. For a stored draft it confirms it:
+does not hold. A draft of kind ``'quarantine'`` (cpc.8) is dispatched to
+:mod:`~organize_music.web.quarantine_confirm`, which keeps this module's
+reservation-row pattern with the quarantine kind. For a stored rename
+draft it confirms it:
 
 1. a reservation row in ``library.db`` ``batches`` (kind ``'rename'``,
    state ``'discarded'``) — the writer connection enforces foreign keys and
@@ -39,7 +42,7 @@ from organize_music.db import drafts_db
 from organize_music.db.jobs_repo import JobsRepo
 from organize_music.jobs import utcnow
 from organize_music.web import drafts as web_drafts
-from organize_music.web import jobs_page, rename_draft_rows
+from organize_music.web import jobs_page, quarantine_confirm, rename_draft_rows
 
 router = APIRouter()
 
@@ -134,7 +137,10 @@ def confirm(request: Request, draft_id: str) -> Response:
     Guards, in order: ``config.mutations_enabled`` (403, nothing is
     written), the draft's presence in the scratch ``drafts`` table (404),
     the writer connection (503, as the jobs enqueues), and a readable
-    ``units_json`` (503, the draft is kept). Then the confirm: the
+    ``units_json`` (503, the draft is kept). A ``'quarantine'`` draft
+    (cpc.8) is dispatched to
+    :mod:`~organize_music.web.quarantine_confirm` right after the 404
+    guard. Then the confirm: the
     ``library.db`` reservation row, the scratch rows with that id, the
     consumed ``drafts`` row, the ``batch`` job, and a 303 redirect to the
     jobs page (the full page; ``/jobs/{id}`` is the polled row fragment,
@@ -149,6 +155,8 @@ def confirm(request: Request, draft_id: str) -> Response:
         if draft is None:
             return jobs_page.guard(request, 404, jobs_page.NOT_FOUND, f"no draft {draft_id}")
         units = _units_of(draft["units_json"])
+        if draft["kind"] == quarantine_confirm.KIND:
+            return quarantine_confirm.confirm(request, draft_id, draft, units)
     finally:
         dconn.close()
     if units is None:
