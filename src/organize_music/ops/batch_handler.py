@@ -82,7 +82,11 @@ def batch_handler(ctx: JobContext, config: Config) -> JobResult:
         _delete_draft(dconn, draft_id)
     finally:
         dconn.close()
-    lib_batch_id = _copy_batch(ctx.conn, draft)
+    try:
+        lib_batch_id = _copy_batch(ctx.conn, draft_id, draft)
+    except ValueError as exc:
+        # A copy that refuses to adopt an already-moved-on row (a retried job).
+        return _fail(ErrorCode.INTERNAL, str(exc))
     opctx = _op_context(ctx.conn, config, root)
     result = run_batch(lib_batch_id, opctx, ctx)
     return _job_result(ctx.conn, lib_batch_id, result)
@@ -148,22 +152,38 @@ def _delete_draft(dconn: sqlite3.Connection, draft_id: int) -> None:
     dconn.commit()
 
 
-def _copy_batch(conn: sqlite3.Connection, draft: _Draft) -> int:
+def _copy_batch(conn: sqlite3.Connection, draft_id: int, draft: _Draft) -> int:
     """Copy the draft batch and its ops into ``library.db`` in one transaction.
 
-    The batch is stored ``'confirmed'`` (the runner moves it to ``'running'``);
-    every op keeps its ``expect_*`` precondition and ``params_json`` verbatim.
-    A failure rolls the whole copy back: no half-copied batch.
+    A ``batches`` row with the draft's id (the confirm's reservation,
+    ``'discarded'``) is adopted in place as the ``'confirmed'`` batch, so
+    one row remains and the job points at it; a row already
+    ``'confirmed'`` or later refuses the copy (a retried job); otherwise
+    the batch is a new ``'confirmed'`` row (the runner moves it to
+    ``'running'``). Every op keeps its ``expect_*`` precondition and
+    ``params_json`` verbatim; a failure rolls the whole copy back: no
+    half-copied batch.
     """
     now = utcnow()
     conn.execute("BEGIN")
     try:
-        cur = conn.execute(
-            "INSERT INTO batches (kind, state, description, request_json, created_at, "
-            "confirmed_at) VALUES (?, 'confirmed', ?, ?, ?, ?)",
-            (draft.kind, draft.description, draft.request_json, now, now),
-        )
-        batch_id = int(cur.lastrowid)
+        row = conn.execute("SELECT state FROM batches WHERE batch_id = ?", (draft_id,)).fetchone()
+        if row is None:
+            cur = conn.execute(
+                "INSERT INTO batches (kind, state, description, request_json, "
+                "created_at, confirmed_at) VALUES (?, 'confirmed', ?, ?, ?, ?)",
+                (draft.kind, draft.description, draft.request_json, now, now),
+            )
+            batch_id = int(cur.lastrowid)
+        elif row["state"] not in ("draft", "discarded"):
+            raise ValueError(f"batch {draft_id} is already {row['state']!r}; adopt refused")
+        else:
+            conn.execute(
+                "UPDATE batches SET kind = ?, state = 'confirmed', description = ?, "
+                "request_json = ?, confirmed_at = ? WHERE batch_id = ?",
+                (draft.kind, draft.description, draft.request_json, now, draft_id),
+            )
+            batch_id = draft_id
         # _load_draft's SELECT orders the op columns exactly as this INSERT,
         # so iterating the row yields the values in that order.
         conn.executemany(

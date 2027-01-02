@@ -16,7 +16,8 @@ every ``'ok'``/``'renamed_copy'`` unit; the consumed ``drafts`` row
 deleted); and exactly one ``batch`` job enqueued. A scratch-write or
 enqueue failure removes what was written (503). The answer is a 303
 redirect to the jobs page, where the new job row shows its progress; the
-handler makes its own batch row when it runs.
+handler adopts the reservation row as the batch when it runs
+(organize_music-7wr).
 """
 
 from __future__ import annotations
@@ -464,9 +465,45 @@ def test_confirm_then_batch_handler_moves_the_file_end_to_end(tmp_path: Path) ->
     # The handler consumed the scratch draft...
     assert env.scratch_batch(batch_id) is None
     assert env.draft_row(draft_id) is None
-    # ...and ran its own batch row, which the result names. The reservation
-    # row stays 'discarded'.
-    assert env.batches(batch_id)["state"] == "discarded"
+    # ...and adopted the reservation row as its batch (organize_music-7wr):
+    # exactly one batches row, completed, named by the result and the job.
+    assert len(env.all_batches()) == 1
+    assert env.all_batches()[0]["state"] == "completed"
     assert result.result is not None
-    assert result.result["batch_id"] != batch_id
+    assert result.result["batch_id"] == batch_id
     assert result.result["state"] == "completed"
+
+
+def test_confirm_leaves_no_discarded_row_after_job_runs(tmp_path: Path) -> None:
+    """Confirm, then run the job: no ``'discarded'`` batches row remains
+    (the handler adopts the reservation row), and the job's ``batch_id`` is
+    the id of the batch that holds the operations (organize_music-7wr)."""
+    env = Env(tmp_path)
+    unit = env.add_unit("a/one.mp3", "b/one.mp3", b"audio-content-1")
+    draft_id = env.save_draft(units=[unit])
+    resp = env.post_confirm(draft_id)
+    assert resp.status_code == 303
+    job_row = env.jobs()[0]
+    job_id, batch_id = int(job_row["job_id"]), job_row["batch_id"]
+    conn = open_writer(env.db)
+    try:
+        repo = JobsRepo(conn, lambda: NOW)
+        job = repo.get(job_id)
+        assert job is not None and job.batch_id == batch_id
+        result = batch_handler(JobContext(job, conn, repo), env.config())
+    finally:
+        conn.close()
+    assert result.state == "succeeded"
+    conn = _open_conn(env.db)
+    try:
+        discarded = conn.execute(
+            "SELECT count(*) FROM batches WHERE state = 'discarded'"
+        ).fetchone()
+        ops_ids = conn.execute(
+            "SELECT DISTINCT batch_id FROM operations ORDER BY batch_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert discarded[0] == 0  # no phantom 'discarded' placeholder remains
+    assert [row[0] for row in ops_ids] == [batch_id]  # ops under the job's id
+    assert result.result is not None and result.result["batch_id"] == batch_id
