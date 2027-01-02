@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Quarantine preview{% endblock %}
+{% block content %}
+{# Quarantine preview (QUARANTINE_PLAN C4, cpc.7): one row per unit (source ->
+   quarantine/<path>, the status), the kept file, the reclaimable space, the
+   configured quarantine folder, and the confirm form (slice 3, cpc.8). #}
+<section class="quarantine">
+  <h2>Quarantine preview</h2>
+  <p class="description">{{ description }}</p>
+  <p class="target">Copies move to <code>{{ quarantine_dir }}</code> at their mirrored paths.</p>
+  <table class="units">
+    {% for unit in units %}
+    <tr class="row row-{{ unit.status }}">
+      <td class="current">{{ unit.current }}</td>
+      <td class="arrow">&rarr;</td>
+      <td class="proposed">{% if unit.proposed %}quarantine/{{ unit.proposed }}{% else %}(none){% endif %}</td>
+      <td><span class="badge badge-{{ unit.status }}">{{ unit.status }}</span></td>
+      <td class="message">{{ unit.message }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="kept">
+    Kept:
+    {% if keeper.path %}<a href="/files/{{ keeper.file_id }}">{{ keeper.path }}</a>
+    {% else %}file {{ keeper.file_id }}{% endif %}
+  </p>
+  <p class="reclaim">{{ reclaimable }} bytes reclaimable</p>
+  <form method="post" action="/batches/drafts/{{ draft_id }}/confirm">
+    <button type="submit">Confirm</button>
+  </form>
+</section>
+{% endblock %}
